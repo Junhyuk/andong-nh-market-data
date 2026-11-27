@@ -1,0 +1,66 @@
+name: Market board pointer
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified pointer to main
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: market-board
+  cancel-in-progress: false
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  preview:
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run fixture tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Discover and verify the live board
+        run: python3 update_board.py discover
+
+  publish:
+    if: >-
+      github.repository == 'Junhyuk/andong-nh-market-data' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+      - name: Run fixture tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Discover, validate, and publish
+        run: |
+          python3 update_board.py discover --write board.json
+          git add -- board.json
+          if git diff --cached --quiet -- board.json; then
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'Refresh market board pointer' -- board.json
+          git push origin HEAD:refs/heads/main
+      - name: Verify the anonymous public pointer
+        run: python3 update_board.py verify --file board.json
