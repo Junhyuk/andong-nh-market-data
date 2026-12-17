@@ -205,7 +205,8 @@ def trade_date(title):
 
 def first_post(page, listing_url, table):
     contexts = list(page.elements(css_class="board-list"))
-    if len(contexts) != 1 or not re.fullmatch(r"시세동향\s+1\s*페이지", page_title(page)):
+    # The canonical URL may omit the title's page number. The listing stats still require page 1.
+    if len(contexts) != 1 or not re.fullmatch(r"시세동향\s+(?:1\s*)?페이지", page_title(page)):
         raise DiscoveryError("Expected an official first listing page")
     board_fields = [
         element.attrs.get("value")

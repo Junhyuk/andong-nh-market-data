@@ -119,6 +119,24 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(discover(site), table_url)
         self.assertEqual(site.requests, [SEARCH_URL, HOME_URL, table_url])
 
+    def test_search_timeout_falls_back_to_canonical_listing_with_unnumbered_title(self):
+        table = "price2025"
+        table_url = BOARD + table
+        post_url = table_url + "&wr_id=622"
+        html_post_url = post_url.replace("&", "&amp;")
+        date_title = "2026년 12월 17일(목) 공판장 시세표"
+        first_page_html = listing(table, row(html_post_url, date_title), "589").replace(
+            "<title>시세동향 1 페이지", "<title>시세동향  페이지", 1
+        )
+        site = FixtureSite({
+            SEARCH_URL: DiscoveryError("HTTP request failed"),
+            HOME_URL: menu(f"./bbs/board.php?bo_table={table}"),
+            table_url: first_page_html,
+            post_url: detail(html_post_url, date_title),
+        })
+        self.assertEqual(json.loads(update_board(fetch=site))["listingUrl"], table_url)
+        self.assertEqual(site.requests, [SEARCH_URL, HOME_URL, table_url, post_url])
+
     def test_invalid_search_candidates_fall_back_to_home(self):
         table_url = BOARD + "price2027"
         for unsafe in (
@@ -209,6 +227,9 @@ class DiscoveryTests(unittest.TestCase):
             listing("price2028", valid_row, "1,"),
             listing("price2027", valid_row),
             listing("price2028", valid_row, page="2"),
+            listing("price2028", valid_row, page="2").replace(
+                "<title>시세동향 2 페이지", "<title>시세동향 페이지", 1
+            ),
             listing("price2028", row("./board.php?bo_table=price2027&amp;wr_id=42")),
             listing("price2028", row("https://elsewhere.test/web/bbs/board.php?bo_table=price2028&amp;wr_id=42")),
             listing("price2028", row("./board.php?bo_table=price2028&amp;wr_id=0")),
