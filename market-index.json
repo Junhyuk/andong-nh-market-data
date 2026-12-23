@@ -1,186 +1,216 @@
 {
   "schemaVersion": 1,
-  "checkedAt": "2026-12-23T13:21:27Z",
+  "checkedAt": "2026-12-23T13:22:39Z",
   "entries": [
     {
       "boTable": "price2025",
       "wrId": "627",
       "tradeDate": "2026-12-23",
-      "sha256": "030cce15978351a86b5be02529f2eb47554f91d9647a733bca306d3af3640146"
+      "sha256": "030cce15978351a86b5be02529f2eb47554f91d9647a733bca306d3af3640146",
+      "verifiedAt": "2026-12-23T13:22:39Z"
     },
     {
       "boTable": "price2025",
       "wrId": "626",
       "tradeDate": "2026-12-22",
-      "sha256": "30e9c1461425ac7d4f67696d6771c8e6a09087071078d35a595a931c2a1804cb"
+      "sha256": "30e9c1461425ac7d4f67696d6771c8e6a09087071078d35a595a931c2a1804cb",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "625",
       "tradeDate": "2026-12-21",
-      "sha256": "179113e79614c8365215d678df5ce563ed9b4ed468ea89f61205e2f06d53f074"
+      "sha256": "179113e79614c8365215d678df5ce563ed9b4ed468ea89f61205e2f06d53f074",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "624",
       "tradeDate": "2026-12-19",
-      "sha256": "848431e17623f9c29fbec1f8131d77c6850aebc06fcf65340a31178164dc91c3"
+      "sha256": "848431e17623f9c29fbec1f8131d77c6850aebc06fcf65340a31178164dc91c3",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "623",
       "tradeDate": "2026-12-18",
-      "sha256": "a373268be5b74e348872e4d57647b8c0b22011cabba57441c5a06f5dce652ad3"
+      "sha256": "a373268be5b74e348872e4d57647b8c0b22011cabba57441c5a06f5dce652ad3",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "622",
       "tradeDate": "2026-12-17",
-      "sha256": "ad9d25a0172219ba543f43dd24419bbe382e6243b0a5e652a440a2cc944080e1"
+      "sha256": "ad9d25a0172219ba543f43dd24419bbe382e6243b0a5e652a440a2cc944080e1",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "621",
       "tradeDate": "2026-12-16",
-      "sha256": "f10c74bd35362a43f16b35c991f969ae206aec0fca77e0102761f637de90ae6e"
+      "sha256": "f10c74bd35362a43f16b35c991f969ae206aec0fca77e0102761f637de90ae6e",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "620",
       "tradeDate": "2026-12-15",
-      "sha256": "323943b0ff0b031757104bb9eb1804d4d03fd3ea31f9b193e1dabeccec3a689f"
+      "sha256": "323943b0ff0b031757104bb9eb1804d4d03fd3ea31f9b193e1dabeccec3a689f",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "619",
       "tradeDate": "2026-12-14",
-      "sha256": "4564b076bd5685b61a36a3b7ee1ad9a47304069967401a92341c92003803d696"
+      "sha256": "4564b076bd5685b61a36a3b7ee1ad9a47304069967401a92341c92003803d696",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "618",
       "tradeDate": "2026-12-12",
-      "sha256": "f2fa985dabfb09f89d5b91f0d0662a6520b051795cb8aee7b4e663d91a9fdcf6"
+      "sha256": "f2fa985dabfb09f89d5b91f0d0662a6520b051795cb8aee7b4e663d91a9fdcf6",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "617",
       "tradeDate": "2026-12-11",
-      "sha256": "9a5ebb3e60e7eb9b65ab04d2b5ef60166db100d7627d5e29d635650f7ce527e1"
+      "sha256": "9a5ebb3e60e7eb9b65ab04d2b5ef60166db100d7627d5e29d635650f7ce527e1",
+      "verifiedAt": "2026-12-23T13:21:27Z"
     },
     {
       "boTable": "price2025",
       "wrId": "616",
       "tradeDate": "2026-12-10",
-      "sha256": "70a0d16163627281f2936d0c11416fa3bdefeb38eabc37b43ecf72e877e3e9b1"
+      "sha256": "70a0d16163627281f2936d0c11416fa3bdefeb38eabc37b43ecf72e877e3e9b1",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "615",
       "tradeDate": "2026-12-09",
-      "sha256": "17223df238dba7b37e32f62a63f4aa2b65ae475582aec7bf46f8bee479f7c854"
+      "sha256": "17223df238dba7b37e32f62a63f4aa2b65ae475582aec7bf46f8bee479f7c854",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "614",
       "tradeDate": "2026-12-08",
-      "sha256": "61fbce1dfeba550f646bd4b4b98b5b5eca51ef0a9983aa2c19c890dcdfa608d0"
+      "sha256": "61fbce1dfeba550f646bd4b4b98b5b5eca51ef0a9983aa2c19c890dcdfa608d0",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "613",
       "tradeDate": "2026-12-07",
-      "sha256": "31fb6f5dd9384d81cb255508635a3295ef2f887bce5de6f5e80fc30805aaf08f"
+      "sha256": "31fb6f5dd9384d81cb255508635a3295ef2f887bce5de6f5e80fc30805aaf08f",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "612",
       "tradeDate": "2026-12-05",
-      "sha256": "ebe20a0d2834f90b2a7b25cba139b6482f1331b16e344d563e72d898edc94f3a"
+      "sha256": "ebe20a0d2834f90b2a7b25cba139b6482f1331b16e344d563e72d898edc94f3a",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "611",
       "tradeDate": "2026-12-04",
-      "sha256": "b3aa0e65707705a2158f5ee672048e34e8c32f638b86e8bcfa69f94fb918db06"
+      "sha256": "b3aa0e65707705a2158f5ee672048e34e8c32f638b86e8bcfa69f94fb918db06",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "610",
       "tradeDate": "2026-12-03",
-      "sha256": "b56dec4f9559c6b3b17ddf4dbef145ec8fcb2c1b151bda411a760ae2d0619896"
+      "sha256": "b56dec4f9559c6b3b17ddf4dbef145ec8fcb2c1b151bda411a760ae2d0619896",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "609",
       "tradeDate": "2026-12-02",
-      "sha256": "614a4acaabc9ea978ab114c52e915af84538408352bdfada1f6a04c4c81fbca6"
+      "sha256": "614a4acaabc9ea978ab114c52e915af84538408352bdfada1f6a04c4c81fbca6",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "608",
       "tradeDate": "2026-12-01",
-      "sha256": "1e7a62bf08155fa271c637724624d533b75eca0b48d31f661b4823e6b49889c5"
+      "sha256": "1e7a62bf08155fa271c637724624d533b75eca0b48d31f661b4823e6b49889c5",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "607",
       "tradeDate": "2026-11-30",
-      "sha256": "ed3a658d9485989b38b43443fbdf1595b3729fa5d3e118d6bc126056172041ca"
+      "sha256": "ed3a658d9485989b38b43443fbdf1595b3729fa5d3e118d6bc126056172041ca",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "606",
       "tradeDate": "2026-11-28",
-      "sha256": "7f733586a3c9477486c48862b830fb3fc7057da576a68f9029e9974d4e4c5ea5"
+      "sha256": "7f733586a3c9477486c48862b830fb3fc7057da576a68f9029e9974d4e4c5ea5",
+      "verifiedAt": "2026-12-23T13:22:39Z"
     },
     {
       "boTable": "price2025",
       "wrId": "605",
       "tradeDate": "2026-11-27",
-      "sha256": "9d2439803665ff229bdda289ec0e9ea1bd845133f8425ca6b399f54da8e5b32e"
+      "sha256": "9d2439803665ff229bdda289ec0e9ea1bd845133f8425ca6b399f54da8e5b32e",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "604",
       "tradeDate": "2026-11-26",
-      "sha256": "ade43ed1b307112e747ca68f8ba9c4e032d2148e01c0194ffdbe3a42a0dc8c55"
+      "sha256": "ade43ed1b307112e747ca68f8ba9c4e032d2148e01c0194ffdbe3a42a0dc8c55",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "603",
       "tradeDate": "2026-11-25",
-      "sha256": "4272712743317c2f557af770078b64796c463e9f5b6182cec73437383fb9b56e"
+      "sha256": "4272712743317c2f557af770078b64796c463e9f5b6182cec73437383fb9b56e",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "602",
       "tradeDate": "2026-11-24",
-      "sha256": "0ff722a87f4c5865212e79fba6430309c6b03b3c9f074f4daf1d1d297965a97f"
+      "sha256": "0ff722a87f4c5865212e79fba6430309c6b03b3c9f074f4daf1d1d297965a97f",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "601",
       "tradeDate": "2026-11-23",
-      "sha256": "954c32b05afba7ed15879cb02cb2a45a041a07eff2888489f1a3e120a038f78a"
+      "sha256": "954c32b05afba7ed15879cb02cb2a45a041a07eff2888489f1a3e120a038f78a",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "600",
       "tradeDate": "2026-11-21",
-      "sha256": "f4cf4d0eb4e2cd20b1020819bd3a11de618535f22281048eaf4340d8f0e61dea"
+      "sha256": "f4cf4d0eb4e2cd20b1020819bd3a11de618535f22281048eaf4340d8f0e61dea",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "599",
       "tradeDate": "2026-11-20",
-      "sha256": "c44ff2b10f19e56b22609aedac58e91792212feb99547c995e8a67d47c6e3fff"
+      "sha256": "c44ff2b10f19e56b22609aedac58e91792212feb99547c995e8a67d47c6e3fff",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     },
     {
       "boTable": "price2025",
       "wrId": "597",
       "tradeDate": "2026-11-19",
-      "sha256": "b0ae2aacae0979566d444c59e2b072ad8a281867437aef533bb64c0f89af0f2c"
+      "sha256": "b0ae2aacae0979566d444c59e2b072ad8a281867437aef533bb64c0f89af0f2c",
+      "verifiedAt": "2026-12-23T13:13:16Z"
     }
   ]
 }
