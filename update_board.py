@@ -465,7 +465,7 @@ def recent_prices(fetch, cached, today):
     prices = [pair for (board, _), pair in cached.items() if board != table]
     window = trading_window(eligible, lambda item: item[2])
     older = [row for row in window if row[2] != window[0][2] and (table, row[0]) in cached]
-    rotation = older[today.toordinal() % len(older)] if older else None
+    rotation = older[-today.toordinal() % len(older)] if older else None
     refreshed = set()
     for row in window:
         post, _, day = row
@@ -535,11 +535,14 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
     if root is None:
         return payload
     entries = [{**identity, "sha256": hashlib.sha256(data).hexdigest()} for identity, data in prices]
+    history, checks = rollover(root, entries, checked_at, cached, refreshed)
+    verified = json.loads(checks)
+    for entry in entries:
+        entry["verifiedAt"] = verified[entry["sha256"]]
     index = {"schemaVersion": 1, "checkedAt": checked_at, "entries": entries}
     index_data = (json.dumps(index, indent=2) + "\n").encode()
     LOG.info("Verified %d price sheets over %d trading days. Index SHA-256 %s", len(entries),
              len({entry["tradeDate"] for entry in entries}), hashlib.sha256(index_data).hexdigest())
-    history, checks = rollover(root, entries, checked_at, cached, refreshed)
     if path is not None:
         # All downloads, parsing and validation must complete before any file is replaced.
         for identity, data in prices:
@@ -564,7 +567,8 @@ def verify_published(expected, *, fetch=fetch_public, pause=time.sleep):
     if isinstance(expected, Path):
         root = expected.parent
         index = (root / INDEX).read_bytes()
-        pending = {PUBLIC_URL: expected.read_bytes(), urljoin(PUBLIC_URL, INDEX): index}
+        pending = {PUBLIC_URL: expected.read_bytes(), urljoin(PUBLIC_URL, INDEX): index,
+                   urljoin(PUBLIC_URL, HISTORY): (root / HISTORY).read_bytes()}
         entries = json.loads(index)["entries"]
         if entries:
             latest = entries[0]

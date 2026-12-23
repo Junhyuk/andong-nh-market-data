@@ -86,7 +86,8 @@ class MarketTests(unittest.TestCase):
             data = (self.prices / f"{post}.json").read_bytes()
             identity = {"boTable": "price2027", "wrId": post, "tradeDate": date}
             self.assertEqual(json.loads(data), {"schemaVersion": 1, **identity, "rows": rows})
-            entries.append({**identity, "sha256": hashlib.sha256(data).hexdigest()})
+            entries.append({**identity, "sha256": hashlib.sha256(data).hexdigest(),
+                            "verifiedAt": "2028-01-31T03:17:00Z"})
         self.assertEqual(index, {"schemaVersion": 1, "checkedAt": "2028-01-31T03:17:00Z",
                                  "entries": entries})
 
@@ -227,8 +228,10 @@ class MarketTests(unittest.TestCase):
             update_board(self.board, fetch=site, now=lambda: NOW + dt.timedelta(days=day))
             after = json.loads(self.index.read_bytes())["entries"]
             self.assertEqual(len(site.requests), 4)
-            self.assertEqual(before[0], after[0])
-            self.assertEqual(sum(a != b for a, b in zip(before, after)), day + 1)
+            self.assertEqual(before[0]["sha256"], after[0]["sha256"])
+            self.assertEqual(sum(a["sha256"] != b["sha256"] for a, b in zip(before, after)), day + 1)
+            if day == 1:
+                self.assertEqual(2, sum(e["verifiedAt"] == "2028-02-01T03:17:00Z" for e in after))
 
     def test_preview_verifies_full_feed_without_writing(self):
         site = site_for(3)
@@ -248,6 +251,7 @@ class MarketTests(unittest.TestCase):
         verify_published(self.board, fetch=fetch, pause=lambda _: None)
         self.assertIn(PUBLIC_URL, seen)
         self.assertIn(base + "/market-index.json", seen)
+        self.assertIn(base + "/history-index.json", seen)
         self.assertEqual(seen.count(base + "/prices/price2027/2.json"), 2)
 
     def test_bad_older_detail_aborts_without_touching_last_good_snapshot(self):
