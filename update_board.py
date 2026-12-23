@@ -1,7 +1,8 @@
-"""Discover and publish the official Andong market-price board pointer."""
+"""Verify and publish the official Andong market board pointer and recent price facts."""
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
@@ -17,6 +18,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from price_rows import price_rows, valid_row
+
 HOST = "adnacf.co.kr"
 HOME_URL = f"https://{HOST}/web/"
 BOARD_PATH = "/web/bbs/board.php"
@@ -29,7 +32,7 @@ SEARCH_URL = f"https://{HOST}/web/bbs/search.php?" + urlencode({
 PUBLIC_URL = "https://raw.githubusercontent.com/Junhyuk/andong-nh-market-data/main/board.json"
 BOARD_NAME = re.compile(r"price_?[0-9]{4}")
 POST_ID = re.compile(r"[1-9][0-9]*")
-TOTAL = re.compile(r"Total\s+(0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)\s*건\s+1\s*페이지")
+TOTAL = re.compile(r"Total\s+(0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)\s*건\s+([1-9][0-9]*)\s*페이지")
 KOREAN_DATE = re.compile(
     r"(?<![0-9])([0-9]{4})\s*년\s*([0-9]{1,2})\s*월\s*([0-9]{1,2})"
     r"(?:\s*일|(?=\s*\(\s*[월화수목금토일]\s*\)))"
@@ -44,6 +47,10 @@ LOG = logging.getLogger(__name__)
 
 class DiscoveryError(Exception):
     """An HTTP response or official page does not provide enough evidence."""
+
+
+class AccessDenied(DiscoveryError):
+    """Stop the run on an explicit refusal or rate limit."""
 
 
 class RejectRedirects(HTTPRedirectHandler):
@@ -68,12 +75,16 @@ def fetch_bytes(url, accept, max_bytes):
     except HTTPError as error:
         status = error.code
         error.close()
+        if status in (401, 403, 429):
+            raise AccessDenied(f"HTTP {status}") from error
         raise DiscoveryError(f"HTTP {status}") from error
     except (URLError, OSError, HTTPException) as error:
         raise DiscoveryError("HTTP request failed") from error
 
 
 def fetch_html(url):
+    # Keep official-site traffic serial and spaced, including discovery.
+    time.sleep(1.25)
     payload, headers = fetch_bytes(url, "text/html", 8 * 1024 * 1024)
     if headers.get_content_type() != "text/html":
         raise DiscoveryError("Official response is not HTML")
@@ -108,6 +119,8 @@ class Element:
             if isinstance(item, str):
                 chunks.append(item)
             elif item.tag not in INACTIVE_TAGS:
+                if item.tag in {"br", "div", "p", "li", "section", "tr"}:
+                    stack.append(" ")
                 stack.extend(reversed(item.children))
         return " ".join("".join(chunks).split())
 
@@ -203,11 +216,11 @@ def trade_date(title):
         return None
 
 
-def first_post(page, listing_url, table):
+def listing_posts(page, listing_url, table, number=1):
     contexts = list(page.elements(css_class="board-list"))
-    # The canonical URL may omit the title's page number. The listing stats still require page 1.
-    if len(contexts) != 1 or not re.fullmatch(r"시세동향\s+(?:1\s*)?페이지", page_title(page)):
-        raise DiscoveryError("Expected an official first listing page")
+    # The title may omit the page number, but the listing stats must match exactly.
+    if len(contexts) != 1 or not re.fullmatch(rf"시세동향\s+(?:{number}\s*)?페이지", page_title(page)):
+        raise DiscoveryError("Expected an official listing page")
     board_fields = [
         element.attrs.get("value")
         for element in page.elements("input")
@@ -219,26 +232,32 @@ def first_post(page, listing_url, table):
     stats = list(context.elements(css_class="board-info"))
     bodies = list(context.elements("tbody"))
     count = TOTAL.fullmatch(stats[0].text()) if len(stats) == 1 else None
-    if not count or len(bodies) != 1:
-        raise DiscoveryError("Expected a listing table and a valid first-page post count")
+    if not count or count[2] != str(number) or len(bodies) != 1:
+        raise DiscoveryError("Expected a listing table and a matching page number and post count")
     body = bodies[0]
     subjects = list(body.elements("td", css_class="td-subject"))
     if count[1] == "0":
         empty_cells = [cell.text() for cell in body.elements("td")]
         if subjects or empty_cells != ["게시물이 없습니다."]:
             raise DiscoveryError("Zero posts is inconsistent with the listing table")
-        return None
-    if not subjects:
+        return 0, []
+    posts = []
+    for tr in body.elements("tr"):
+        subject = next(tr.elements("td", css_class="td-subject"), None)
+        if subject is None:
+            continue
+        anchor = next(subject.elements("a"), None)
+        if anchor is None:
+            raise DiscoveryError("Missing listing post link")
+        identity = board_link(anchor.attrs.get("href", ""), listing_url, detail=True)
+        title = anchor.text()
+        listed_on = trade_date(title)
+        if not identity or identity[0] != table or listed_on is None:
+            raise DiscoveryError(f"Invalid post identity or trade date on listing page {number}")
+        posts.append((identity[1], title, listed_on))
+    if not posts:
         raise DiscoveryError("A nonempty listing has no subject row")
-    anchor = next(subjects[0].elements("a"), None)
-    if anchor is None:
-        raise DiscoveryError("The first listing row has no post link")
-    identity = board_link(anchor.attrs.get("href", ""), listing_url, detail=True)
-    title = anchor.text()
-    listed_on = trade_date(title)
-    if not identity or identity[0] != table or listed_on is None:
-        raise DiscoveryError("The first listing row does not identify a dated post on the verified board")
-    return identity[1], title, listed_on
+    return int(count[1].replace(",", "")), posts
 
 
 def has_priced_row(article):
@@ -269,7 +288,7 @@ def verify_detail(page, detail_url, table, post, title, listed_on):
     ]
     articles = list(page.elements("article", css_class="board-view"))
     if identities != [(table, post)] or len(articles) != 1:
-        raise DiscoveryError("Detail board or post ID does not match the first listing row")
+        raise DiscoveryError("Detail board or post ID does not match the listing row")
     article = articles[0]
     heading = next((
         element
@@ -283,12 +302,20 @@ def verify_detail(page, detail_url, table, post, title, listed_on):
         shortened and heading_text.startswith(shortened[1].rstrip())
     )
     if not matching_title or trade_date(heading_text) != listed_on:
-        raise DiscoveryError("Detail title or trade date does not match the first listing row")
+        raise DiscoveryError("Detail title or trade date does not match the listing row")
     if not has_priced_row(article):
         raise DiscoveryError("Detail view content has no numeric row under the expected price columns")
 
 
-def discover(fetch=fetch_html):
+def fetch_detail(fetch, listing_url, table, row):
+    post, title, listed_on = row
+    url = f"{listing_url}&wr_id={post}"
+    detail = PageParser(fetch(url)).root
+    verify_detail(detail, url, table, post, title, listed_on)
+    return next(detail.elements("article", css_class="board-view"))
+
+
+def discover_board(fetch):
     failures = []
     for label, source in (("official site search", SEARCH_URL), ("official homepage", HOME_URL)):
         try:
@@ -305,18 +332,20 @@ def discover(fetch=fetch_html):
             listing = PageParser(fetch(listing_url)).root
             if menu_boards(listing, listing_url) - {table}:
                 raise DiscoveryError("Listing navigation points to another current board")
-            row = first_post(listing, listing_url, table)
-            if row is not None:
-                post, title, listed_on = row
-                detail_url = f"{listing_url}&wr_id={post}"
-                detail = PageParser(fetch(detail_url)).root
-                verify_detail(detail, detail_url, table, post, title, listed_on)
+            total, posts = listing_posts(listing, listing_url, table)
+            first = fetch_detail(fetch, listing_url, table, posts[0]) if posts else None
             LOG.info("Verified %s using %s", listing_url, label)
-            return listing_url
+            return listing_url, table, total, posts, first
+        except AccessDenied:
+            raise
         except DiscoveryError as error:
             LOG.info("%s failed: %s", label, error)
             failures.append(f"{label}: {error}")
     raise DiscoveryError("; ".join(failures))
+
+
+def discover(fetch=fetch_html):
+    return discover_board(fetch)[0]
 
 
 def atomic_write(path, payload):
@@ -330,55 +359,170 @@ def atomic_write(path, payload):
             temporary_path.unlink(missing_ok=True)
 
 
-def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.timezone.utc)):
-    listing_url = discover(fetch)
+POST_LIMIT = 30
+INDEX = "market-index.json"
+
+
+def price_path(table, post):
+    if not BOARD_NAME.fullmatch(table) or not POST_ID.fullmatch(post):
+        raise DiscoveryError("Invalid price identity")
+    return Path("prices") / table / f"{post}.json"
+
+
+def previous_prices(root):
+    path = root / INDEX
+    if not path.exists():
+        return {}
+    index = json.loads(path.read_bytes())
+    if index["schemaVersion"] != 1:
+        raise DiscoveryError("Unknown local index version")
+    result = {}
+    for entry in index["entries"]:
+        table, post = entry["boTable"], entry["wrId"]
+        path = root / price_path(table, post)
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            continue
+        price = json.loads(data)
+        identity = {"boTable": table, "wrId": post, "tradeDate": entry["tradeDate"]}
+        rows = price["rows"]
+        if (price == {"schemaVersion": 1, **identity, "rows": rows}
+                and dt.date.fromisoformat(entry["tradeDate"]).isoformat() == entry["tradeDate"]
+                and isinstance(rows, list) and rows and all(valid_row(row) for row in rows)):
+            result[table, post] = (identity, data)
+    return result
+
+
+def recent_prices(fetch, root):
+    listing_url, table, total, posts, first = discover_board(fetch)
+    page = 1
+    while len(posts) < min(total, POST_LIMIT):
+        page += 1
+        url = f"{listing_url}&page={page}"
+        count, more = listing_posts(PageParser(fetch(url)).root, url, table, page)
+        if count != total:
+            raise DiscoveryError("Listing changed during refresh")
+        posts.extend(more)
+    cached = previous_prices(root)
+    # A new board can start empty. Carry forward previously verified dates
+    # from the preceding board, keyed by board AND post, until they age out.
+    prices = [pair for (board, _), pair in cached.items() if board != table]
+    seen = set()
+    for i, row in enumerate(posts[:POST_LIMIT]):
+        post, title, day = row
+        if post in seen:
+            raise DiscoveryError("Repeated post in listing")
+        seen.add(post)
+        identity = {"boTable": table, "wrId": post, "tradeDate": day.isoformat()}
+        old = cached.get((table, post))
+        if day != posts[0][2] and old and old[0] == identity:
+            prices.append(old)
+            continue
+        LOG.info("Checking %s/%s (%s)", table, post, day)
+        article = first if i == 0 else fetch_detail(fetch, listing_url, table, row)
+        rows = price_rows(article)
+        if not rows:
+            raise DiscoveryError(f"No usable price rows in {table}/{post}")
+        data = {"schemaVersion": 1, **identity, "rows": rows}
+        payload = (json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+        prices.append((identity, payload))
+    prices.sort(key=lambda pair: (pair[0]["tradeDate"], pair[0]["boTable"] == table,
+                                  int(pair[0]["wrId"])), reverse=True)
+    return listing_url, prices[:POST_LIMIT]
+
+
+def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.timezone.utc),
+                 preview_root=None):
+    root = path.parent if path else preview_root
+    # Retain the lightweight pointer-only preview for callers that supply no directory.
+    listing_url, prices = recent_prices(fetch, root) if root is not None else (discover(fetch), [])
     checked_at = now().astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = (json.dumps({
         "schemaVersion": 1,
         "listingUrl": listing_url,
         "checkedAt": checked_at,
     }, indent=2) + "\n").encode("utf-8")
+    if root is None:
+        return payload
+    entries = [{**identity, "sha256": hashlib.sha256(data).hexdigest()} for identity, data in prices]
+    index = {"schemaVersion": 1, "checkedAt": checked_at, "entries": entries}
+    index_data = (json.dumps(index, indent=2) + "\n").encode()
+    LOG.info("Verified %d price sheets over %d trading days. Index SHA-256 %s", len(entries),
+             len({entry["tradeDate"] for entry in entries}), hashlib.sha256(index_data).hexdigest())
     if path is not None:
+        # All downloads, parsing and validation must complete before any file is replaced.
+        kept = set()
+        for identity, data in prices:
+            target = root / price_path(identity["boTable"], identity["wrId"])
+            kept.add(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists() or target.read_bytes() != data:
+                atomic_write(target, data)
+        atomic_write(root / INDEX, index_data)
         atomic_write(path, payload)
+        for old in (root / "prices").glob("*/*.json"):
+            if old not in kept and BOARD_NAME.fullmatch(old.parent.name) and POST_ID.fullmatch(old.stem):
+                old.unlink()
     return payload
 
 
 def fetch_public(url):
-    payload, _ = fetch_bytes(url, "*/*", 4096)
+    payload, _ = fetch_bytes(url, "*/*", 2 * 1024 * 1024)
     return payload
 
 
 def verify_published(expected, *, fetch=fetch_public, pause=time.sleep):
+    if isinstance(expected, Path):
+        root = expected.parent
+        index = (root / INDEX).read_bytes()
+        pending = {PUBLIC_URL: expected.read_bytes(), urljoin(PUBLIC_URL, INDEX): index}
+        entries = json.loads(index)["entries"]
+        if entries:
+            latest = entries[0]
+            path = price_path(latest["boTable"], latest["wrId"])
+            data = (root / path).read_bytes()
+            if hashlib.sha256(data).hexdigest() != latest["sha256"]:
+                raise DiscoveryError("Latest local price file disagrees with the index")
+            pending[urljoin(PUBLIC_URL, path.as_posix())] = data
+    else:
+        pending = {PUBLIC_URL: expected}
+
     for attempt, delay in enumerate(PUBLIC_RETRY_DELAYS, start=1):
         if delay:
             pause(delay)
-        try:
-            if fetch(PUBLIC_URL) == expected:
-                LOG.info("Anonymous public pointer matches the published file")
-                return
-            LOG.info("Public pointer attempt %d returned different bytes", attempt)
-        except DiscoveryError as error:
-            LOG.info("Public pointer attempt %d failed: %s", attempt, error)
-    raise DiscoveryError(
-        f"Anonymous public pointer did not match the published file after {len(PUBLIC_RETRY_DELAYS)} attempts"
-    )
+        for url, payload in list(pending.items()):
+            try:
+                if fetch(url) == payload:
+                    LOG.info("Anonymous public file matches: %s", url)
+                    del pending[url]
+                else:
+                    LOG.info("Attempt %d returned stale bytes: %s", attempt, url)
+            except AccessDenied:
+                raise
+            except DiscoveryError as error:
+                LOG.info("Attempt %d failed for %s: %s", attempt, url, error)
+        if not pending:
+            return
+    raise DiscoveryError("Anonymous public file did not match: " + ", ".join(pending))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    discovery = commands.add_parser("discover", help="Verify and print the current pointer")
-    discovery.add_argument("--write", type=Path, help="Atomically replace this file on success")
-    verification = commands.add_parser("verify", help="Compare a local pointer against public raw GitHub")
+    discovery = commands.add_parser("discover", help="Verify the board and recent prices, then print the pointer")
+    discovery.add_argument("--write", type=Path, help="Write this pointer and the feed in its parent directory")
+    verification = commands.add_parser("verify", help="Compare the local feed against public raw GitHub")
     verification.add_argument("--file", type=Path, required=True)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         if args.command == "discover":
-            sys.stdout.buffer.write(update_board(args.write))
+            sys.stdout.buffer.write(update_board(args.write, preview_root=Path.cwd()))
         else:
-            verify_published(args.file.read_bytes())
-    except (DiscoveryError, OSError) as error:
+            verify_published(args.file)
+    except (DiscoveryError, OSError, ValueError, KeyError, TypeError) as error:
         LOG.error("Market board update failed: %s", error)
         return 1
     return 0

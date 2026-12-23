@@ -1,18 +1,18 @@
-# Andong Nonghyup market board pointer
+# Andong Nonghyup market prices
 
-[board.json](https://raw.githubusercontent.com/Junhyuk/andong-nh-market-data/main/board.json) is a public JSON pointer to the current 안동농협 농산물공판장 시세동향 listing. It contains three fields.
+Source · [안동농협 농산물공판장 시세동향](https://adnacf.co.kr/web/). This public feed contains only the identifiers, trading dates and price table fields needed for a read-only fallback. The official market publishes the figures. For corrections, consult its original listing linked in the pointer.
 
-| Field | Meaning |
+| File | Schema version 1 |
 | --- | --- |
-| `schemaVersion` | Integer `1` |
-| `listingUrl` | Canonical HTTPS first-page listing on `adnacf.co.kr/web/bbs/board.php` with a single `bo_table` parameter |
-| `checkedAt` | Time of the last successful verification in UTC, to the second, with a trailing `Z` |
+| [board.json](https://raw.githubusercontent.com/Junhyuk/andong-nh-market-data/main/board.json) | `schemaVersion`, canonical HTTPS `listingUrl` and UTC `checkedAt` with a trailing Z |
+| [market-index.json](https://raw.githubusercontent.com/Junhyuk/andong-nh-market-data/main/market-index.json) | `schemaVersion`, the same `checkedAt` and newest-first `entries`. Each entry has `boTable`, `wrId`, ISO `tradeDate` and lowercase `sha256` of the exact UTF-8 file bytes. |
+| `prices/{boTable}/{wrId}.json` | `schemaVersion`, `boTable`, `wrId`, `tradeDate` and `rows`. Each row contains nine strings in order of product, variety, grade, size, weight, quantity, high, low and average. Merged cells are expanded. Missing product or size fields are empty strings. |
 
-The updater searches the official site's post titles for `공판장 시세표` using `/web/bbs/search.php` with `sfl=wr_subject` and `stx=공판장 시세표`. It follows the search page's current `시세동향` menu link and verifies the first listing page and checks that its first row has a matching dated detail with at least one numeric price row. A verified empty listing can also be published. If the search route fails, the updater tries the official homepage menu. Discovery failure leaves the last published pointer available with its previous `checkedAt`.
+The updater finds the official 시세동향 menu link through a title search for 공판장 시세표 or the homepage. It validates board, post, title, date and numeric price rows before publishing. It keeps the latest 30 posts, carries verified history across board changes, rechecks the latest trading day and reuses older files only when identity, date, hash and rows still validate. The workflow makes serial requests, stops on access denial or rate limiting, and publishes a single commit only after successful validation. Clients should keep their last verified data if the index and price hashes disagree during GitHub cache propagation.
 
-The workflow runs daily at 12:17 KST (03:17 UTC). For a read-only preview, open **Actions** → **Market board pointer** → **Run workflow** and leave **Publish the verified pointer to main** unchecked. To publish manually, select `main` and check the option. The publish job verifies the exact anonymous raw URL and allows up to five minutes of retry delays for GitHub cache propagation. Clients can keep their last verified pointer if the raw URL is temporarily unavailable.
+The workflow runs daily at 12:17 KST (03:17 UTC). For a read-only preview, open **Actions** → **Market board pointer** → **Run workflow** and leave **Publish the verified pointer and price files to main** unchecked. To publish manually, select `main` and check the option. The publish job checks anonymous raw access to the pointer, index and latest price file with up to five minutes of retry delays.
 
-Run the fixture suite and the live read-only preview locally with Python 3.
+Run the fixture suite and live read-only preview locally with Python 3.
 
 ```sh
 python3 -m unittest discover -s tests -v

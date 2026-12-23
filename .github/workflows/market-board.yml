@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the verified pointer to main
+        description: Publish the verified pointer and price files to main
         type: boolean
         default: false
 
@@ -23,7 +23,7 @@ jobs:
   preview:
     if: github.event_name == 'workflow_dispatch' && !inputs.publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 12
     permissions:
       contents: read
     steps:
@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Run fixture tests
         run: python3 -m unittest discover -s tests -v
-      - name: Discover and verify the live board
+      - name: Preview live board and recent prices without writing
         run: python3 update_board.py discover
 
   publish:
@@ -42,7 +42,7 @@ jobs:
       (github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -54,13 +54,16 @@ jobs:
       - name: Discover, validate, and publish
         run: |
           python3 update_board.py discover --write board.json
-          git add -- board.json
-          if git diff --cached --quiet -- board.json; then
+          git add -- board.json market-index.json
+          if [ -d prices ] || git ls-files --error-unmatch -- prices >/dev/null 2>&1; then
+            git add -A -- prices
+          fi
+          if git diff --cached --quiet; then
             exit 0
           fi
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -m 'Refresh market board pointer' -- board.json
+              commit -m 'Refresh market board and recent prices'
           git push origin HEAD:refs/heads/main
-      - name: Verify the anonymous public pointer
+      - name: Verify anonymous access to the pointer, index, and latest prices
         run: python3 update_board.py verify --file board.json
