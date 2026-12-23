@@ -366,6 +366,29 @@ TRADING_DAYS = 14
 MAX_ROWS = 5000
 MAX_DETAIL_BYTES = 2 * 1024 * 1024
 INDEX = "market-index.json"
+HISTORY = "history-index.json"
+CHECKS = ".github/price-checks.json"
+KST = dt.timezone(dt.timedelta(hours=9))
+
+
+def timestamp(instant):
+    return instant.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def encode_detail(identity, rows):
+    if not 0 < len(rows) <= MAX_ROWS:
+        raise DiscoveryError("Invalid price row count")
+    data = {"schemaVersion": 1, **identity, "rows": rows}
+    payload = (json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    if len(payload) > MAX_DETAIL_BYTES:
+        raise DiscoveryError("Price file exceeds client limit")
+    return payload
+
+
+def history_bytes(entries, generated):
+    ordered = sorted(entries, key=lambda e: (e["tradeDate"], e["boTable"], int(e["wrId"])), reverse=True)
+    data = {"schemaVersion": 1, "checkedAt": generated, "entries": ordered}
+    return (json.dumps(data, indent=2) + "\n").encode()
 
 
 def price_path(table, post):
@@ -417,7 +440,7 @@ def trading_window(items, date_key):
     return [items[i] for i in sorted(chosen)]
 
 
-def recent_prices(fetch, root):
+def recent_prices(fetch, cached, today):
     listing_url, table, total, posts, first = discover_board(fetch)
     page = 1
     while True:
@@ -436,16 +459,19 @@ def recent_prices(fetch, root):
             raise DiscoveryError("Listing changed during refresh")
         posts.extend(more)
     eligible.sort(key=lambda row: (row[2], int(row[0])), reverse=True)
-    cached = previous_prices(root)
     if not eligible and any(board == table for board, _ in cached):
         raise DiscoveryError("An active board unexpectedly has no trading dates")
     # A new board can start empty. Keep verified days from its predecessor.
     prices = [pair for (board, _), pair in cached.items() if board != table]
-    for row in trading_window(eligible, lambda item: item[2]):
+    window = trading_window(eligible, lambda item: item[2])
+    older = [row for row in window if row[2] != window[0][2] and (table, row[0]) in cached]
+    rotation = older[today.toordinal() % len(older)] if older else None
+    refreshed = set()
+    for row in window:
         post, _, day = row
         identity = {"boTable": table, "wrId": post, "tradeDate": day.isoformat()}
         old = cached.get((table, post))
-        if day != eligible[0][2] and old and old[0] == identity:
+        if day != eligible[0][2] and row != rotation and old and old[0] == identity:
             prices.append(old)
             continue
         LOG.info("Checking %s/%s (%s)", table, post, day)
@@ -454,28 +480,53 @@ def recent_prices(fetch, root):
             rows = price_rows(article, replacing=old is not None)
         except IncompleteTable as error:
             raise DiscoveryError(f"Incomplete sheet {table}/{post}: {error}") from error
-        if not 0 < len(rows) <= MAX_ROWS:
-            raise DiscoveryError(f"Invalid price row count in {table}/{post}")
-        data = {"schemaVersion": 1, **identity, "rows": rows}
-        payload = (json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
-        if len(payload) > MAX_DETAIL_BYTES:
-            raise DiscoveryError(f"Price file exceeds client limit for {table}/{post}")
-        prices.append((identity, payload))
+        prices.append((identity, encode_detail(identity, rows)))
+        refreshed.add((table, post))
     prices.sort(key=lambda pair: (pair[0]["tradeDate"], pair[0]["boTable"] == table,
                                   int(pair[0]["wrId"])), reverse=True)
-    return listing_url, trading_window(prices, lambda pair: pair[0]["tradeDate"])
+    return listing_url, trading_window(prices, lambda pair: pair[0]["tradeDate"]), refreshed
+
+
+def rollover(root, entries, checked_at, cached, refreshed):
+    """Move verified expired entries into history without rereading archived sheets."""
+    current = {(e["boTable"], e["wrId"]) for e in entries}
+    history = {}
+    if (root / HISTORY).exists():
+        archive = json.loads((root / HISTORY).read_bytes())
+        if archive["schemaVersion"] != 1:
+            raise DiscoveryError("Unknown history index version")
+        for entry in archive["entries"]:
+            key = entry["boTable"], entry["wrId"]
+            if key not in current:
+                history[key] = entry
+    # A checkout made before per-file tracking can use its previous publication time.
+    previous = json.loads((root / INDEX).read_bytes())["checkedAt"] if cached else checked_at
+    checks = json.loads((root / CHECKS).read_bytes()) if (root / CHECKS).exists() else {}
+    for key, (identity, data) in cached.items():
+        if key not in current and identity["tradeDate"] >= "2025-01-01":
+            digest = hashlib.sha256(data).hexdigest()
+            history[key] = {**identity, "sha256": digest, "verifiedAt": checks.get(digest, previous)}
+    retained = {}
+    for entry in entries:
+        digest = entry["sha256"]
+        key = entry["boTable"], entry["wrId"]
+        retained[digest] = checked_at if key in refreshed else checks.get(digest, previous)
+    return history_bytes(history.values(), checked_at), (json.dumps(retained, indent=2) + "\n").encode()
 
 
 def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.timezone.utc),
                  preview_root=None):
     root = path.parent if path else preview_root
     # Retain the lightweight pointer-only preview for callers that supply no directory.
-    listing_url, prices = recent_prices(fetch, root) if root is not None else (discover(fetch), [])
-    checked = now()
-    today = checked.astimezone(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
-    if prices and prices[0][0]["tradeDate"] > today:
+    today = now().astimezone(KST).date()
+    if root is None:
+        listing_url, prices = discover(fetch), []
+    else:
+        cached = previous_prices(root)
+        listing_url, prices, refreshed = recent_prices(fetch, cached, today)
+    if prices and prices[0][0]["tradeDate"] > today.isoformat():
         raise DiscoveryError("Future trading date in source")
-    checked_at = checked.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    checked_at = timestamp(now())
     payload = (json.dumps({
         "schemaVersion": 1,
         "listingUrl": listing_url,
@@ -488,20 +539,19 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
     index_data = (json.dumps(index, indent=2) + "\n").encode()
     LOG.info("Verified %d price sheets over %d trading days. Index SHA-256 %s", len(entries),
              len({entry["tradeDate"] for entry in entries}), hashlib.sha256(index_data).hexdigest())
+    history, checks = rollover(root, entries, checked_at, cached, refreshed)
     if path is not None:
         # All downloads, parsing and validation must complete before any file is replaced.
-        kept = set()
         for identity, data in prices:
             target = root / price_path(identity["boTable"], identity["wrId"])
-            kept.add(target)
             target.parent.mkdir(parents=True, exist_ok=True)
             if not target.exists() or target.read_bytes() != data:
                 atomic_write(target, data)
+        (root / CHECKS).parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(root / CHECKS, checks)
+        atomic_write(root / HISTORY, history)
         atomic_write(root / INDEX, index_data)
         atomic_write(path, payload)
-        for old in (root / "prices").glob("*/*.json"):
-            if old not in kept and BOARD_NAME.fullmatch(old.parent.name) and POST_ID.fullmatch(old.stem):
-                old.unlink()
     return payload
 
 

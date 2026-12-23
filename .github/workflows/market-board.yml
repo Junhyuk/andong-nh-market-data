@@ -54,7 +54,7 @@ jobs:
       - name: Discover, validate, and publish
         run: |
           python3 update_board.py discover --write board.json
-          git add -- board.json market-index.json
+          git add -- board.json market-index.json history-index.json .github/price-checks.json
           if [ -d prices ] || git ls-files --error-unmatch -- prices >/dev/null 2>&1; then
             git add -A -- prices
           fi

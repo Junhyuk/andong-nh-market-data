@@ -101,7 +101,10 @@ def price_rows(article, *, replacing=False):
     selected = select_table(article)
     if not selected:
         return []
-    fields, rows = selected
+    return extract_rows(*selected, replacing=replacing)
+
+
+def extract_rows(fields, rows, *, replacing=False):
     result = []
     product = variety = ""
     for cells in rows:

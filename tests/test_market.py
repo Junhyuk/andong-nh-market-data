@@ -162,7 +162,7 @@ class MarketTests(unittest.TestCase):
         after = self.publish(site)
         self.assertNotEqual(after["entries"][0]["sha256"], before["entries"][0]["sha256"])
         self.assertEqual(after["entries"][1:], before["entries"][1:])
-        self.assertEqual(len(site.requests), 4)
+        self.assertEqual(len(site.requests), 5)
 
     def test_rollover_keeps_prior_verified_days_and_scopes_reused_post_ids(self):
         self.publish(site_for(30, end=dt.date(2027, 12, 31)))
@@ -170,7 +170,9 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(len(index["entries"]), 30)
         self.assertEqual(index["entries"][0]["boTable"], "price_2028")
         self.assertEqual(index["entries"][1]["tradeDate"], "2027-12-31")
-        self.assertFalse((self.prices / "1.json").exists())
+        self.assertTrue((self.prices / "1.json").exists())
+        history = json.loads((self.root / "history-index.json").read_bytes())
+        self.assertEqual([entry["wrId"] for entry in history["entries"]], ["1"])
 
     def test_empty_active_listing_cannot_erase_verified_history(self):
         self.publish(site_for(2))
@@ -190,6 +192,43 @@ class MarketTests(unittest.TestCase):
         index = self.publish(site)
         self.assertEqual(json.loads(self.board.read_bytes())["listingUrl"], BOARD + "price_2028")
         self.assertEqual(index["entries"], prior["entries"])
+
+    def test_age_out_keeps_verified_timestamp_and_does_not_delete_unrelated_files(self):
+        days = [dt.date(2027, 12, 31) - dt.timedelta(days=i) for i in range(40)]
+        days = [day for day in days if day.weekday() != 6]
+        initial = NOW - dt.timedelta(days=4)
+        site = site_for(30, dates=days[:30])
+        update_board(self.board, fetch=site, now=lambda: initial)
+        first = json.loads(self.index.read_bytes())["entries"][-1]
+        unrelated = self.prices / "888.json"
+        unrelated.write_bytes(b"untouched")
+        # First run after upgrading a checkout without verification metadata.
+        (self.root / ".github" / "price-checks.json").unlink(missing_ok=True)
+        update_board(self.board, fetch=site, now=lambda: NOW - dt.timedelta(days=2))
+        self.publish(site_for(31, dates=[dt.date(2028, 1, 1)] + days[:30]))
+        history = json.loads((self.root / "history-index.json").read_bytes())
+        self.assertEqual(history["entries"], [{**first, "verifiedAt": "2028-01-27T03:17:00Z"}])
+        self.assertEqual(history["checkedAt"], "2028-01-31T03:17:00Z")
+        self.assertEqual(unrelated.read_bytes(), b"untouched")
+        self.assertEqual(hashlib.sha256((self.prices / "1.json").read_bytes()).hexdigest(), first["sha256"])
+        # Restored rows move back out of the historical index.
+        self.publish(site)
+        older = json.loads((self.root / "history-index.json").read_bytes())["entries"]
+        self.assertNotIn("1", [row["wrId"] for row in older])
+
+    def test_each_day_rechecks_one_rotating_older_sheet_and_latest(self):
+        site = site_for(5)
+        before = self.publish(site)["entries"]
+        for id_ in range(1, 5):
+            url = BOARD + f"price2027&wr_id={id_}"
+            site.pages[url] = site.pages[url].replace("9,000", "8,000").replace("2,500", "2,600")
+        for day in range(4):
+            site.requests.clear()
+            update_board(self.board, fetch=site, now=lambda: NOW + dt.timedelta(days=day))
+            after = json.loads(self.index.read_bytes())["entries"]
+            self.assertEqual(len(site.requests), 4)
+            self.assertEqual(before[0], after[0])
+            self.assertEqual(sum(a != b for a, b in zip(before, after)), day + 1)
 
     def test_preview_verifies_full_feed_without_writing(self):
         site = site_for(3)
