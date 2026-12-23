@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from test_update_board import BOARD, FixtureSite, detail, listing, row, search
-from update_board import DiscoveryError, PUBLIC_URL, SEARCH_URL, update_board, verify_published
+from update_board import AccessDenied, DiscoveryError, PUBLIC_URL, SEARCH_URL, update_board, verify_published
 
 
 CURRENT = """
@@ -30,15 +30,20 @@ LEGACY = """
 NOW = dt.datetime(2028, 1, 31, 3, 17, tzinfo=dt.timezone.utc)
 
 
-def site_for(count, table="price2027", end=NOW.date()):
+def site_for(count, table="price2027", end=NOW.date(), dates=None):
     url = BOARD + table
     pages = {SEARCH_URL: search(url)}
+    day = end
     for offset in range(0, count, 15):
         subjects = []
         page = offset // 15 + 1
         for index in range(offset, min(offset + 15, count)):
-            day = end - dt.timedelta(days=index)
+            if dates is not None:
+                day = dates[index]
+            elif day.weekday() == 6:
+                day -= dt.timedelta(days=1)
             title = day.strftime("%Y년 %m월 %d일 공판장 시세표")
+            day -= dt.timedelta(days=1)
             link = f"{url}&wr_id={count - index}"
             subjects.append(row(f"{link}&page={page}", title).replace(
                 "</tr>", '<td class="td-subject">PRIVATE: user</td></tr>'))
@@ -73,7 +78,7 @@ class MarketTests(unittest.TestCase):
                 ["", "미안마", "특3", "", "20", "8", "10,000", "5,000", "9,000"],
                 ["", "미안마", "특4", "", "20", "1,011", "7,000", "6,000", "6,500"],
             ]),
-            ("1", "2028-01-30", [
+            ("1", "2028-01-29", [
                 ["배", "신고", "상", "대", "7.5", "6", "4,000", "1,500", "2,500"],
                 ["배", "신고", "상", "중", "7.5", "5", "3,000", "1,000", "2,000"],
             ]),
@@ -90,6 +95,62 @@ class MarketTests(unittest.TestCase):
         index = self.publish(site)
         self.assertEqual([e["wrId"] for e in index["entries"]], [str(i) for i in range(40, 10, -1)])
         self.assertEqual(len(site.requests), 33)
+
+    def test_keeps_original_text_for_dot_grouped_won(self):
+        site = site_for(1)
+        link = BOARD + "price2027&wr_id=1"
+        site.pages[link] = site.pages[link].replace("9,000", "9.000")
+        self.publish(site)
+        rows = json.loads((self.prices / "1.json").read_bytes())["rows"]
+        self.assertEqual([r[-1] for r in rows], ["9.000", "6,500"])
+
+    def test_same_id_invalid_row_never_replaces_last_complete_sheet(self):
+        self.publish(site_for(1))
+        saved = {p: p.read_bytes() for p in self.root.rglob("*.json")}
+        for invalid in (
+            CURRENT.replace("6,500", "8,000"), CURRENT.replace("6,500", "####"),
+            CURRENT.replace("1,011", "2147483648"), CURRENT.replace("1,011", "1.2.3"),
+            CURRENT.replace("<td>특4", '<td colspan="1000">특4'),
+            CURRENT.replace("<td>6,500</td>", ""), CURRENT.split("<tr><td>특4")[0],
+            CURRENT.split("<tr><td>특4")[0] + "<tr><td>특4</td>" + "<td></td>" * 5
+            + "</tr></table></div>",
+        ):
+            site = site_for(1)
+            link = BOARD + "price2027&wr_id=1"
+            site.pages[link] = site.pages[link].replace(CURRENT, invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(DiscoveryError):
+                self.publish(site)
+            self.assertEqual(saved, {p: p.read_bytes() for p in self.root.rglob("*.json")})
+
+    def test_coverage_prefers_fourteen_days_even_with_multiple_posts_per_day(self):
+        dates = [NOW.date()] * 30
+        dates += [dt.date(2028, 1, d) for d in (29, 28, 27, 26, 25, 24, 22, 21, 20, 19, 18, 17, 15)]
+        index = self.publish(site_for(len(dates), dates=dates))
+        self.assertEqual(len(index["entries"]), 30)
+        self.assertEqual(len({entry["tradeDate"] for entry in index["entries"]}), 14)
+
+    def test_excludes_sundays_and_rejects_future_dates(self):
+        index = self.publish(site_for(3, dates=[dt.date(2028, 1, d) for d in (31, 30, 29)]))
+        self.assertEqual([entry["wrId"] for entry in index["entries"]], ["3", "1"])
+        with self.assertRaises(DiscoveryError):
+            self.publish(site_for(1, end=dt.date(2028, 2, 1)))
+
+    def test_android_limits_are_checked_before_writing(self):
+        one = CURRENT[CURRENT.index("<tr><td>특4"):CURRENT.index("</table>")]
+        full = one.replace("<tr>", "<tr><td>미안마</td>")
+        link = BOARD + "price2027&wr_id=1"
+        site = site_for(1)
+        site.pages[link] = site.pages[link].replace(one, one + full * 4999)
+        with self.assertRaises(DiscoveryError):
+            self.publish(site)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_access_denial_stops_without_requesting_other_routes(self):
+        site = site_for(1)
+        site.pages[SEARCH_URL] = AccessDenied("HTTP 429")
+        with self.assertRaises(AccessDenied):
+            self.publish(site)
+        self.assertEqual(site.requests, [SEARCH_URL])
 
     def test_rechecks_latest_same_id_and_reuses_older_verified_bytes_only(self):
         site = site_for(4)
@@ -110,6 +171,25 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(index["entries"][0]["boTable"], "price_2028")
         self.assertEqual(index["entries"][1]["tradeDate"], "2027-12-31")
         self.assertFalse((self.prices / "1.json").exists())
+
+    def test_empty_active_listing_cannot_erase_verified_history(self):
+        self.publish(site_for(2))
+        saved = self.index.read_bytes()
+        site = site_for(1)
+        site.pages[BOARD + "price2027"] = listing(
+            "price2027", "<tr><td>게시물이 없습니다.</td></tr>", "0")
+        with self.assertRaises(DiscoveryError):
+            self.publish(site)
+        self.assertEqual(self.index.read_bytes(), saved)
+
+    def test_empty_new_board_retains_verified_history(self):
+        prior = self.publish(site_for(2))
+        site = site_for(1, "price_2028")
+        site.pages[BOARD + "price_2028"] = listing(
+            "price_2028", "<tr><td>게시물이 없습니다.</td></tr>", "0")
+        index = self.publish(site)
+        self.assertEqual(json.loads(self.board.read_bytes())["listingUrl"], BOARD + "price_2028")
+        self.assertEqual(index["entries"], prior["entries"])
 
     def test_preview_verifies_full_feed_without_writing(self):
         site = site_for(3)

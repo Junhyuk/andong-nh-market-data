@@ -18,7 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from price_rows import price_rows, valid_row
+from price_rows import IncompleteTable, price_rows, valid_row
 
 HOST = "adnacf.co.kr"
 HOME_URL = f"https://{HOST}/web/"
@@ -31,7 +31,7 @@ SEARCH_URL = f"https://{HOST}/web/bbs/search.php?" + urlencode({
 })
 PUBLIC_URL = "https://raw.githubusercontent.com/Junhyuk/andong-nh-market-data/main/board.json"
 BOARD_NAME = re.compile(r"price_?[0-9]{4}")
-POST_ID = re.compile(r"[1-9][0-9]*")
+POST_ID = re.compile(r"[1-9][0-9]{0,17}")
 TOTAL = re.compile(r"Total\s+(0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)\s*건\s+([1-9][0-9]*)\s*페이지")
 KOREAN_DATE = re.compile(
     r"(?<![0-9])([0-9]{4})\s*년\s*([0-9]{1,2})\s*월\s*([0-9]{1,2})"
@@ -99,6 +99,7 @@ class Element:
     tag: str
     attrs: dict = field(default_factory=dict)
     children: list = field(default_factory=list)
+    closed: bool = False
 
     def elements(self, tag=None, css_class=None):
         stack = list(reversed(self.children))
@@ -151,6 +152,7 @@ class PageParser(HTMLParser):
     def handle_endtag(self, tag):
         for index in range(len(self.stack) - 1, 0, -1):
             if self.stack[index].tag == tag:
+                self.stack[index].closed = True
                 del self.stack[index:]
                 break
 
@@ -360,6 +362,9 @@ def atomic_write(path, payload):
 
 
 POST_LIMIT = 30
+TRADING_DAYS = 14
+MAX_ROWS = 5000
+MAX_DETAIL_BYTES = 2 * 1024 * 1024
 INDEX = "market-index.json"
 
 
@@ -388,49 +393,77 @@ def previous_prices(root):
         price = json.loads(data)
         identity = {"boTable": table, "wrId": post, "tradeDate": entry["tradeDate"]}
         rows = price["rows"]
+        day = dt.date.fromisoformat(entry["tradeDate"])
         if (price == {"schemaVersion": 1, **identity, "rows": rows}
-                and dt.date.fromisoformat(entry["tradeDate"]).isoformat() == entry["tradeDate"]
-                and isinstance(rows, list) and rows and all(valid_row(row) for row in rows)):
+                and day.isoformat() == entry["tradeDate"] and day.weekday() != 6
+                and len(data) <= MAX_DETAIL_BYTES and isinstance(rows, list) and 0 < len(rows) <= MAX_ROWS
+                and all(valid_row(row) for row in rows)):
             result[table, post] = (identity, data)
     return result
+
+
+def trading_window(items, date_key):
+    """Reserve slots for fourteen distinct dates, then take the newest other posts."""
+    primary = {}
+    for i, item in enumerate(items):
+        primary.setdefault(date_key(item), i)
+        if len(primary) == TRADING_DAYS:
+            break
+    chosen = set(primary.values())
+    for i in range(len(items)):
+        if len(chosen) == POST_LIMIT:
+            break
+        chosen.add(i)
+    return [items[i] for i in sorted(chosen)]
 
 
 def recent_prices(fetch, root):
     listing_url, table, total, posts, first = discover_board(fetch)
     page = 1
-    while len(posts) < min(total, POST_LIMIT):
+    while True:
+        if len({post for post, _, _ in posts}) != len(posts) or len(posts) > total:
+            raise DiscoveryError("Inconsistent post count or repeated post in listing")
+        eligible = [row for row in posts if row[2].weekday() != 6]
+        if len(posts) == total or (len(eligible) >= POST_LIMIT
+                                   and len({row[2] for row in eligible}) >= TRADING_DAYS):
+            break
         page += 1
+        if page > 10:
+            raise DiscoveryError("Insufficient trading dates within ten listing pages")
         url = f"{listing_url}&page={page}"
         count, more = listing_posts(PageParser(fetch(url)).root, url, table, page)
         if count != total:
             raise DiscoveryError("Listing changed during refresh")
         posts.extend(more)
+    eligible.sort(key=lambda row: (row[2], int(row[0])), reverse=True)
     cached = previous_prices(root)
-    # A new board can start empty. Carry forward previously verified dates
-    # from the preceding board, keyed by board AND post, until they age out.
+    if not eligible and any(board == table for board, _ in cached):
+        raise DiscoveryError("An active board unexpectedly has no trading dates")
+    # A new board can start empty. Keep verified days from its predecessor.
     prices = [pair for (board, _), pair in cached.items() if board != table]
-    seen = set()
-    for i, row in enumerate(posts[:POST_LIMIT]):
-        post, title, day = row
-        if post in seen:
-            raise DiscoveryError("Repeated post in listing")
-        seen.add(post)
+    for row in trading_window(eligible, lambda item: item[2]):
+        post, _, day = row
         identity = {"boTable": table, "wrId": post, "tradeDate": day.isoformat()}
         old = cached.get((table, post))
-        if day != posts[0][2] and old and old[0] == identity:
+        if day != eligible[0][2] and old and old[0] == identity:
             prices.append(old)
             continue
         LOG.info("Checking %s/%s (%s)", table, post, day)
-        article = first if i == 0 else fetch_detail(fetch, listing_url, table, row)
-        rows = price_rows(article)
-        if not rows:
-            raise DiscoveryError(f"No usable price rows in {table}/{post}")
+        article = first if row == posts[0] else fetch_detail(fetch, listing_url, table, row)
+        try:
+            rows = price_rows(article, replacing=old is not None)
+        except IncompleteTable as error:
+            raise DiscoveryError(f"Incomplete sheet {table}/{post}: {error}") from error
+        if not 0 < len(rows) <= MAX_ROWS:
+            raise DiscoveryError(f"Invalid price row count in {table}/{post}")
         data = {"schemaVersion": 1, **identity, "rows": rows}
         payload = (json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+        if len(payload) > MAX_DETAIL_BYTES:
+            raise DiscoveryError(f"Price file exceeds client limit for {table}/{post}")
         prices.append((identity, payload))
     prices.sort(key=lambda pair: (pair[0]["tradeDate"], pair[0]["boTable"] == table,
                                   int(pair[0]["wrId"])), reverse=True)
-    return listing_url, prices[:POST_LIMIT]
+    return listing_url, trading_window(prices, lambda pair: pair[0]["tradeDate"])
 
 
 def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.timezone.utc),
@@ -438,7 +471,11 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
     root = path.parent if path else preview_root
     # Retain the lightweight pointer-only preview for callers that supply no directory.
     listing_url, prices = recent_prices(fetch, root) if root is not None else (discover(fetch), [])
-    checked_at = now().astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    checked = now()
+    today = checked.astimezone(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
+    if prices and prices[0][0]["tradeDate"] > today:
+        raise DiscoveryError("Future trading date in source")
+    checked_at = checked.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = (json.dumps({
         "schemaVersion": 1,
         "listingUrl": listing_url,
@@ -469,7 +506,7 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
 
 
 def fetch_public(url):
-    payload, _ = fetch_bytes(url, "*/*", 2 * 1024 * 1024)
+    payload, _ = fetch_bytes(url, "*/*", MAX_DETAIL_BYTES)
     return payload
 
 

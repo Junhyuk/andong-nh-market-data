@@ -4,8 +4,12 @@ import re
 
 FIELDS = ("품목", "품종", "등급", "크기", "중량", "수량", "최고가", "최저가", "평균가")
 NUMBER = re.compile(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?")
-WEIGHT = re.compile(r"([0-9]+(?:\.[0-9]+)?)(?:\([0-9]+[전후]\))?")
+WEIGHT = re.compile(r"([0-9]+)(?:\.([0-9]+))?(?:\([0-9]+[전후]\))?")
 GRADE = re.compile(r"(?:특|상|보)(?:[0-9]+|\s*\([^)]*\))?|보통(?:\s*\([^)]*\))?|[0-9]+등")
+
+
+class IncompleteTable(ValueError):
+    """A partial response or damaged row cannot replace a verified sheet."""
 
 
 def grid(table):
@@ -23,10 +27,10 @@ def grid(table):
             try:
                 width = int(cell.attrs.get("colspan", "1"))
                 height = int(cell.attrs.get("rowspan", "1"))
-            except ValueError:
-                return []
+            except ValueError as error:
+                raise IncompleteTable("Invalid table span") from error
             if not (1 <= width <= 64 and 1 <= height <= 5000 and col + width <= 64):
-                return []
+                raise IncompleteTable("Invalid table span")
             for _ in range(width):
                 values[col] = text
                 if height > 1:
@@ -53,10 +57,21 @@ def select_table(article):
                     "품목" in fields or "품종" in fields
                 ):
                     if (len(fields), len(rows)) > score:
+                        if not table.closed:
+                            raise IncompleteTable("Unclosed price table")
                         score = (len(fields), len(rows))
                         best = fields, rows[index + 1:]
                     break
     return best
+
+
+def integer_value(value):
+    # Matches Android's integer won/quantity parsing. Some sheets use a
+    # period for thousands (14.025). The exported string is left intact.
+    if not NUMBER.fullmatch(value):
+        return -1
+    number = int(value.replace(",", "").replace(".", ""))
+    return number if number <= 2_147_483_647 else -1
 
 
 def valid_row(row):
@@ -68,19 +83,21 @@ def valid_row(row):
     if not variety or GRADE.fullmatch(variety) or "단위" in (product, grade):
         return False
     weight_match = WEIGHT.fullmatch(weight)
-    if not weight_match or float(weight_match[1]) <= 0:
+    if not weight_match:
         return False
-    if quantity not in ("", "-") and not NUMBER.fullmatch(quantity):
+    fraction = (weight_match[2] or "").rstrip("0")
+    grams = int(weight_match[1]) * 1000 + int(fraction.ljust(3, "0"))
+    if len(fraction) > 3 or not 0 < grams <= 9_223_372_036_854_775_807:
         return False
-    if not NUMBER.fullmatch(high) or not NUMBER.fullmatch(avg):
+    if quantity not in ("", "-") and integer_value(quantity) < 0:
         return False
-    mean = float(avg.replace(",", ""))
-    if not 0 < mean <= float(high.replace(",", "")):
+    mean = integer_value(avg)
+    if not 0 < mean <= integer_value(high):
         return False
-    return low in ("", "-") or bool(NUMBER.fullmatch(low) and 0 < float(low.replace(",", "")) <= mean)
+    return low in ("", "-") or 0 < integer_value(low) <= mean
 
 
-def price_rows(article):
+def price_rows(article, *, replacing=False):
     selected = select_table(article)
     if not selected:
         return []
@@ -97,4 +114,6 @@ def price_rows(article):
         values[:2] = [product, variety or product]
         if valid_row(values):
             result.append(values)
+        elif replacing and (any(values[4:]) or values[2] not in ("", "()")):
+            raise IncompleteTable("Invalid data row in an existing sheet")
     return result
