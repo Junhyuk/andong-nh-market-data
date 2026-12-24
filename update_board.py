@@ -739,7 +739,8 @@ def send_dates(entries, *, now=lambda: dt.datetime.now(dt.timezone.utc)):
         batch = entries[start:start + 100]
         data = {"schemaVersion": 1, "checkedAt": checked_at, "entries": batch}
         request = Request(DATE_INGEST_URL, data=json.dumps(data, ensure_ascii=False).encode(),
-                          headers={"Content-Type": "application/json", "Accept": "application/json"})
+                          headers={"User-Agent": "AndongMarketBoardPointer/1.0",
+                                   "Content-Type": "application/json", "Accept": "application/json"})
         request.add_unredirected_header("Authorization", "Bearer " + token)
         try:
             with build_opener(RejectRedirects()).open(request, timeout=20) as response:
@@ -748,6 +749,9 @@ def send_dates(entries, *, now=lambda: dt.datetime.now(dt.timezone.utc)):
                 ack = json.loads(response.read(1024))
                 if ack != {"ok": True, "accepted": len(batch)}:
                     raise DiscoveryError("Calendar did not acknowledge all dates")
+        except HTTPError as error:
+            error.close()
+            raise DiscoveryError(f"Calendar delivery failed HTTP {error.code}, batch {start // 100 + 1}") from error
         except (OSError, HTTPException, ValueError) as error:
             raise DiscoveryError("Calendar delivery failed") from error
     LOG.info("Calendar accepted %d official listing entries", len(entries))

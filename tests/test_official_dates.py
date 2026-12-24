@@ -68,6 +68,7 @@ class CalendarTests(unittest.TestCase):
         def respond(request, timeout):
             self.assertEqual(request.full_url, DATE_INGEST_URL)
             self.assertEqual(request.get_method(), "POST")
+            self.assertEqual(request.get_header("User-agent"), "AndongMarketBoardPointer/1.0")
             self.assertNotIn("Authorization", request.headers)
             self.assertEqual(request.get_header("Authorization"), "Bearer test-credential")
             body = json.loads(request.data)
