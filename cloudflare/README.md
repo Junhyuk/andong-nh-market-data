@@ -14,3 +14,13 @@ This Worker reads the official 시세동향 menu and price board. Its public [au
 The polling window is 08:40–17:50 KST Monday through Saturday. The 18:30 and 20:30 checks also cover long holidays, including Sundays, to keep the fallback index within Android's 48-hour cutoff. A stale page is checked independently at 15 minutes past the hour. An unavailable origin can be checked from the runner. A unique D1 claim limits automatic dispatch to one per five-minute slot. If the site changes, the next run rediscovers its menu. A malformed price file, transient dispatch failure or unverifiable date leaves the next slot eligible.
 
 The Worker verifies the publicly readable index, matched board/post/day, SHA-256, nonempty rows and prices against the independently parsed calendar. A successful Korean day is recorded in `completed`. Later scheduled ticks return before fetching the site or requesting another workflow. Manual preview, archive repair and explicit publication remain available. The next KST day gets a new key. Check the Worker logs for source, dispatch and public-verification failures and the workflow log for anonymous readback.
+
+## Android price delivery
+
+The publisher verifies the public GitHub bytes first. After a new or corrected publication, it requests a mirror sync with only the two file digests and the latest official date, board and post. The Worker checks those identities against D1 and refetches both files from the fixed public repository. Its scheduled check can also populate the mirror. The verified pair and completion marker are committed together. A stale or invalid response preserves the last known good pair.
+
+* GET `/v1/market-index.json` serves the exact v1 GitHub index, including acquisition times.
+* GET `/v1/latest-price.json?sha256=<digest>` returns only the matching latest price file. A mismatched hash returns HTTP 404. Earlier dates continue to use the GitHub archive.
+* POST `/v1/sync-market` is restricted to the authenticated publisher. The app only reads public routes. It holds no credentials and cannot trigger an Actions run.
+
+Apply the additive schema changes before deployment and retain both Worker secrets. The `auction_date_order` index matches the archive sort, avoiding an extra full scan.

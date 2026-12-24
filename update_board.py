@@ -662,6 +662,7 @@ def fetch_public(url):
 
 
 def verify_published(expected, *, fetch=fetch_public, pause=time.sleep):
+    market = None
     if isinstance(expected, Path):
         root = expected.parent
         index = (root / INDEX).read_bytes()
@@ -675,6 +676,7 @@ def verify_published(expected, *, fetch=fetch_public, pause=time.sleep):
             if hashlib.sha256(data).hexdigest() != latest["sha256"]:
                 raise DiscoveryError("Latest local price file disagrees with the index")
             pending[urljoin(PUBLIC_URL, path.as_posix())] = data
+            market = (index, data)
     else:
         pending = {PUBLIC_URL: expected}
 
@@ -693,7 +695,7 @@ def verify_published(expected, *, fetch=fetch_public, pause=time.sleep):
             except DiscoveryError as error:
                 LOG.info("Attempt %d failed for %s: %s", attempt, url, error)
         if not pending:
-            return
+            return market
     raise DiscoveryError("Anonymous public file did not match: " + ", ".join(pending))
 
 
@@ -730,30 +732,73 @@ def archive_dates(fetch, today):
     return entries
 
 
-def send_dates(entries, *, now=lambda: dt.datetime.now(dt.timezone.utc)):
+class WorkerPending(DiscoveryError):
+    """Cloudflare cannot yet confirm the published GitHub bytes."""
+
+
+def _worker_post(url, data, label):
     token = os.environ.get("ANDONG_DATE_INGEST_TOKEN")
     if not token:
         raise DiscoveryError("Missing calendar ingest credential")
+    request = Request(url, data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                      headers={"User-Agent": "AndongMarketBoardPointer/1.0",
+                               "Content-Type": "application/json", "Accept": "application/json"})
+    request.add_unredirected_header("Authorization", "Bearer " + token)
+    try:
+        with build_opener(RejectRedirects()).open(request, timeout=20) as response:
+            if response.status != 200 or response.geturl() != url:
+                raise DiscoveryError(f"Unexpected {label} response")
+            return json.loads(response.read(1024))
+    except HTTPError as error:
+        error.close()
+        kind = WorkerPending if error.code in (409, 503) else DiscoveryError
+        raise kind(f"{label} failed HTTP {error.code}") from error
+    except (OSError, HTTPException, ValueError) as error:
+        raise DiscoveryError(f"{label} failed") from error
+
+
+def verify_worker_market(index, price, *, get=fetch_public, pause=time.sleep):
+    """Compare against the exact anonymously verified GitHub bytes, including whitespace."""
+    latest = json.loads(index)["entries"][0]
+    expected = {key: latest[key] for key in ("tradeDate", "boTable", "wrId", "sha256")}
+    expected["indexSha256"] = hashlib.sha256(index).hexdigest()
+    price_url = WORKER_URL + "latest-price.json?sha256=" + expected["sha256"]
+
+    def matches():
+        try:
+            return get(WORKER_URL + INDEX) == index and get(price_url) == price
+        except AccessDenied:
+            raise
+        except DiscoveryError:
+            return False
+
+    if matches():
+        return
+    accepted = False
+    for delay in (0, 3, 8):
+        if delay:
+            pause(delay)
+        if not accepted:
+            try:
+                ack = _worker_post(WORKER_URL + "sync-market", expected, "Market sync")
+                if ack != {"ok": True}:
+                    raise DiscoveryError("Worker did not acknowledge market sync")
+                accepted = True
+            except WorkerPending as error:
+                LOG.info("%s", error)
+        if matches():
+            return
+    raise DiscoveryError("Public Worker market files did not match verified GitHub bytes")
+
+
+def send_dates(entries, *, now=lambda: dt.datetime.now(dt.timezone.utc)):
     checked_at = timestamp(now())
     for start in range(0, len(entries), 100):
         batch = entries[start:start + 100]
         data = {"schemaVersion": 1, "checkedAt": checked_at, "entries": batch}
-        request = Request(DATE_INGEST_URL, data=json.dumps(data, ensure_ascii=False).encode(),
-                          headers={"User-Agent": "AndongMarketBoardPointer/1.0",
-                                   "Content-Type": "application/json", "Accept": "application/json"})
-        request.add_unredirected_header("Authorization", "Bearer " + token)
-        try:
-            with build_opener(RejectRedirects()).open(request, timeout=20) as response:
-                if response.status != 200 or response.geturl() != DATE_INGEST_URL:
-                    raise DiscoveryError("Unexpected calendar response")
-                ack = json.loads(response.read(1024))
-                if ack != {"ok": True, "accepted": len(batch)}:
-                    raise DiscoveryError("Calendar did not acknowledge all dates")
-        except HTTPError as error:
-            error.close()
-            raise DiscoveryError(f"Calendar delivery failed HTTP {error.code}, batch {start // 100 + 1}") from error
-        except (OSError, HTTPException, ValueError) as error:
-            raise DiscoveryError("Calendar delivery failed") from error
+        ack = _worker_post(DATE_INGEST_URL, data, f"Calendar delivery batch {start // 100 + 1}")
+        if ack != {"ok": True, "accepted": len(batch)}:
+            raise DiscoveryError("Calendar did not acknowledge all dates")
     LOG.info("Calendar accepted %d official listing entries", len(entries))
 
 
@@ -820,11 +865,12 @@ def main():
             verify_calendar(entries)
             LOG.info("Public calendar verified for %d official dates", len(entries))
         else:
-            verify_published(args.file)
-            if args.check_dates:
-                latest = json.loads((args.file.parent / INDEX).read_bytes())["entries"][:1]
-                verify_calendar(latest)
+            market = verify_published(args.file)
+            if args.check_dates and market:
+                verify_calendar(json.loads(market[0])["entries"][:1])
                 LOG.info("Calendar verification complete")
+                verify_worker_market(*market)
+                LOG.info("Worker market index and latest price match verified GitHub bytes")
     except (DiscoveryError, OSError, ValueError, KeyError, TypeError) as error:
         LOG.error("Market board update failed: %s", error)
         return 1

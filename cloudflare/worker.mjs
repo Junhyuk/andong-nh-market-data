@@ -1,5 +1,5 @@
 // The date archive accepts official listing metadata only. Public price JSON is
-// consulted separately, solely to confirm that Android clients can fetch a day.
+// verified separately. Never populate the official calendar from a price index.
 const SITE = "https://adnacf.co.kr";
 const REPO = "Junhyuk/andong-nh-market-data";
 const RAW = "https://raw.githubusercontent.com/" + REPO + "/main/";
@@ -116,18 +116,27 @@ async function official(db,ms) {
   await upsert(db,posts,iso(ms));
   return posts;
 }
+const validHash=value=>typeof value==="string" && /^[0-9a-f]{64}$/.test(value);
+const sha256=async bytes=>{
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+  return Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("");
+};
 async function verifiedPrice(day,slot,expected) {
-  const raw=await limited(await get(RAW+"market-index.json?slot="+slot),65536);
+  const revision=expected?.indexSha256;
+  const raw=await limited(await get(RAW+"market-index.json?slot="+(revision||slot)),65536);
+  if(revision && await sha256(raw)!==revision)return null;
   const index=JSON.parse(decode(raw));
   const item=index.entries?.[0];
-  if(index.schemaVersion!==1 || item?.tradeDate!==day || !validBoard(item.boTable)
-    || !validId(item.wrId) || !/^[0-9a-f]{64}$/.test(item.sha256)
-    || !Number.isFinite(Date.parse(index.checkedAt)) || dayAt(Date.parse(index.checkedAt))!==day
-    || (expected && (expected.boTable!==item.boTable || expected.wrId!==item.wrId)))return null;
+  if(index.schemaVersion!==1 || !Array.isArray(index.entries) || index.entries.length>100 ||
+      item?.tradeDate!==day || !validBoard(item.boTable) || !validId(item.wrId) ||
+      !validHash(item.sha256) || !Number.isFinite(Date.parse(index.checkedAt)) ||
+      Date.parse(index.checkedAt)>Date.now()+120000 ||
+      (revision?dayAt(Date.parse(index.checkedAt))<day:dayAt(Date.parse(index.checkedAt))!==day) ||
+      (expected && (expected.boTable!==item.boTable || expected.wrId!==item.wrId)) ||
+      (revision && expected.sha256!==item.sha256))return null;
   const path="prices/"+item.boTable+"/"+item.wrId+".json?sha256="+item.sha256;
   const bytes=await limited(await get(RAW+path),2097152);
-  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
-  if(Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("")!==item.sha256)return null;
+  if(await sha256(bytes)!==item.sha256)return null;
   const data=JSON.parse(decode(bytes));
   if(data.schemaVersion!==1 || data.tradeDate!==day || data.wrId!==item.wrId
     || data.boTable!==item.boTable || !Array.isArray(data.rows) || !data.rows.length || data.rows.length>5000)return null;
@@ -136,7 +145,59 @@ async function verifiedPrice(day,slot,expected) {
     const [hi,lo,avg]=row.slice(6).map(p=>Number(p.replaceAll(",","")));
     if(!(avg>0 && hi>=avg) || (lo>0 && avg<lo))return null;
   }
-  return item;
+  return {item,checkedAt:index.checkedAt,raw,bytes};
+}
+
+// An index is visible to the app only together with its exact detail. A delayed
+// response from a previous day or revision cannot overwrite a newer snapshot.
+async function saveMarket(db,day,slot,expected,ms){
+  const snapshot=await verifiedPrice(day,slot,expected);
+  if(!snapshot)return false;
+  const {item,checkedAt,raw,bytes}=snapshot;
+  if(!await db.prepare("SELECT post FROM auction_dates WHERE board=? AND post=? AND trade_date=?")
+      .bind(item.boTable,item.wrId,day).first())return false;
+  // Leave room for metadata below D1's 2 MB row limit. Never truncate JSON.
+  if(raw.length+bytes.length>1999000)throw Error("price snapshot too large");
+  const [,marked]=await db.batch([
+    db.prepare(`INSERT INTO market_snapshot(id,trade_date,checked_at,digest,market_index,price)
+       VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET trade_date=excluded.trade_date,
+       checked_at=excluded.checked_at,digest=excluded.digest,market_index=excluded.market_index,
+       price=excluded.price WHERE excluded.trade_date>=market_snapshot.trade_date
+       AND excluded.checked_at>market_snapshot.checked_at`)
+       .bind(day,checkedAt,item.sha256,decode(raw),decode(bytes)),
+    db.prepare(`INSERT OR REPLACE INTO completed(day,board,post,digest,checked_at)
+       SELECT trade_date,?,?,digest,? FROM market_snapshot
+       WHERE id=1 AND trade_date=? AND digest=? AND checked_at=?`)
+       .bind(item.boTable,item.wrId,iso(ms),day,item.sha256,checkedAt)
+  ]);
+  return marked.meta.changes===1;
+}
+
+async function syncMarket(request,db){
+  let e;
+  try{e=JSON.parse(decode(await limited(request,1024)));}catch{return reply({ok:false},400);}
+  if(!e || !validBoard(e.boTable) || !validId(e.wrId) || !validHash(e.sha256) ||
+     !validHash(e.indexSha256) || !/^\d{4}-\d\d-\d\d$/.test(e.tradeDate) ||
+     e.tradeDate>dayAt(Date.now()))return reply({ok:false},400);
+  try{
+    const ok=await saveMarket(db,e.tradeDate,null,e,Date.now());
+    return reply({ok},ok?200:409);
+  }catch(error){
+    console.warn("Snapshot unavailable",error.message);
+    return reply({ok:false},503);
+  }
+}
+
+async function getMarket(url,db){
+  const index=url.pathname==="/v1/market-index.json";
+  const hashes=url.searchParams.getAll("sha256");
+  if(!index && (hashes.length!==1 || !validHash(hashes[0])))return reply({error:"invalid hash"},400);
+  const value=index
+    ? await db.prepare("SELECT market_index FROM market_snapshot WHERE id=1").first("market_index")
+    : await db.prepare("SELECT price FROM market_snapshot WHERE id=1 AND digest=?").bind(hashes[0]).first("price");
+  if(!value)return reply({error:"not available"},index?503:404);
+  return new Response(value,{headers:{"Content-Type":"application/json; charset=utf-8",
+    "X-Content-Type-Options":"nosniff","Cache-Control":index?"no-store":"public, max-age=86400, immutable"}});
 }
 async function dispatch(env,publish=true) {
   if(!env.ACTIONS_DISPATCH_TOKEN)throw Error("missing dispatch binding");
@@ -163,15 +224,8 @@ export async function tick(ms,env,manual=false) {
   // An HTTP 200 can also be a stale page. Cross-check from the runner at :15.
   const crossCheck=active && new Date(ms).getUTCMinutes()===15;
   if(!expected && !unavailable && !late && !crossCheck && !manual)return "waiting";
-  let item=null;
-  try{item=await verifiedPrice(day,slot,expected);}
+  try{if(await saveMarket(db,day,slot,expected,ms))return "verified";}
   catch(err){console.warn("Public verification",err.message);}
-  if(item && await db.prepare("SELECT post FROM auction_dates WHERE board=? AND post=? AND trade_date=?")
-      .bind(item.boTable,item.wrId,day).first()){
-    await db.prepare("INSERT OR IGNORE INTO completed(day,board,post,digest,checked_at) VALUES(?,?,?,?,?)")
-      .bind(day,item.boTable,item.wrId,item.sha256,iso(ms)).run();
-    return "verified";
-  }
   if(!env.ACTIONS_DISPATCH_TOKEN){
     console.warn("Dispatch credential not configured. Official calendar only.");
     return "calendar-only";
@@ -201,7 +255,10 @@ export default {
     console.log("market sync",result);
   },
   async fetch(request,env) {
-    const path=new URL(request.url).pathname;
+    const url=new URL(request.url);
+    const path=url.pathname;
+    if(request.method==="GET" && (path==="/v1/market-index.json" || path==="/v1/latest-price.json"))
+      return getMarket(url,env.DB);
     if(path==="/v1/auction-dates" && request.method==="GET"){
       const {results}=await env.DB.prepare(`SELECT board AS boTable,post AS wrId,trade_date AS tradeDate,
         title,checked_at FROM auction_dates ORDER BY trade_date DESC,board DESC,CAST(post AS INTEGER) DESC LIMIT 10000`).all();
@@ -211,6 +268,7 @@ export default {
       return Response.json({schemaVersion:1,checkedAt,entries},{headers:{"Cache-Control":"public, max-age=60","X-Content-Type-Options":"nosniff"}});
     }
     if(request.method!=="POST" || !await authorized(request,env))return reply({ok:false},403);
+    if(path==="/v1/sync-market")return syncMarket(request,env.DB);
     if(path==="/v1/timer-start" || path==="/v1/timer-status"){
       const timer=env.TIMER.getByName("andong-auction-calendar");
       return reply(path.endsWith("-start")?await timer.start():await timer.status());

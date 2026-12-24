@@ -42,10 +42,12 @@ async function fixture(t,dispatchEnabled=true){
         return new Response('<div class="board-list"><table><tbody><tr><td class="td-subject"><a href="/web/bbs/board.php?bo_table=price2025&amp;wr_id='+cur.wrId+'">'+cur.title+'</a></td></tr></tbody></table></div>');
       }
       assert.equal(url.hostname,"raw.githubusercontent.com");
-      const price=JSON.stringify({schemaVersion:1,boTable:row.boTable,wrId:row.wrId,tradeDate:day,rows:[["","미안마","특2","", "20","39","225,500","131,000","218,231"]]});
-      const sha256=createHash("sha256").update(price).digest("hex");
+      const price=state.price=JSON.stringify({schemaVersion:1,boTable:row.boTable,wrId:row.wrId,tradeDate:day,rows:[["","미안마","특2","", "20","39","225,500","131,000","218,231"]]});
+      const sha256=state.sha256=createHash("sha256").update(price).digest("hex");
       if(url.pathname.endsWith("628.json")) return new Response(state.bad ? "bad" : price);
-      return Response.json({schemaVersion:1,checkedAt:"2026-12-24T02:07:00Z",entries:state.latest?[{...row,verifiedAt:"2026-12-24T02:07:00Z",sha256}]:[]});
+      state.index=JSON.stringify({schemaVersion:1,checkedAt:state.checkedAt||"2026-12-24T02:07:00Z",
+        entries:state.latest?[{boTable:row.boTable,wrId:row.wrId,tradeDate:day,verifiedAt:"2026-12-24T02:07:00Z",sha256}]:[]});
+      return new Response(state.index);
     }}]});
   t.after(()=>mf.dispose());
   const db=await mf.getD1Database("DB");
@@ -143,4 +145,62 @@ test("dedicated timer can be armed only by an operator, and a second start canno
   assert.ok(first.next>0);
   assert.equal((await post(url)).next,first.next);
   assert.equal((await post("https://local/v1/timer-status")).next,first.next);
+});
+
+const latestIndex="https://local/v1/market-index.json";
+const latestPrice="https://local/v1/latest-price.json?sha256=";
+test("Android reads the exact public index and hash-pinned price, without upstream calls",async t=>{
+  const {calls,mf,state,tick}=await fixture(t);
+  assert.equal((await mf.dispatchFetch(latestIndex)).status,503);
+  state.latest=true;
+  await tick("11:10");
+  calls.length=0;
+  assert.equal(await (await mf.dispatchFetch(latestIndex)).text(),state.index);
+  assert.equal(await (await mf.dispatchFetch(latestPrice+state.sha256)).text(),state.price);
+  assert.equal((await mf.dispatchFetch(latestPrice+"0".repeat(64))).status,404);
+  assert.equal((await mf.dispatchFetch(latestPrice+"x")).status,400);
+  assert.equal(calls.length,0);
+});
+test("publisher sync requires a calendar match, valid tokens and both checksums",async t=>{
+  const {mf,state,tick,db,calls}=await fixture(t);
+  state.latest=true;
+  state.bad=true;
+  await tick("11:10");
+  assert.equal((await mf.dispatchFetch(latestIndex)).status,503);
+  const payload={boTable:row.boTable,wrId:row.wrId,tradeDate:day,sha256:state.sha256,
+    indexSha256:createHash("sha256").update(state.index).digest("hex")};
+  const post=(data,token="test-ingest")=>mf.dispatchFetch("https://local/v1/sync-market",{method:"POST",
+    headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
+  assert.equal((await post(payload,"bad")).status,403);
+  assert.equal((await post({...payload,wrId:"629"})).status,409);
+  assert.equal((await post(payload)).status,409);
+  state.bad=false;
+  assert.equal((await post({...payload,indexSha256:"0".repeat(64)})).status,409);
+  assert.equal((await post({...payload,sha256:"0".repeat(64)})).status,409);
+  assert.equal((await db.prepare("SELECT count(*) n FROM completed").first()).n,0);
+  assert.deepEqual(await (await post(payload)).json(),{ok:true});
+  const saved=state.index;
+  calls.length=0;
+  await tick("12:15");
+  assert.equal(calls.length,0);
+  state.bad=true;
+  assert.equal((await post(payload)).status,409);
+  assert.equal(await (await mf.dispatchFetch(latestIndex)).text(),saved);
+  assert.equal(await (await mf.dispatchFetch(latestPrice+payload.sha256)).text(),state.price);
+});
+test("a late older publication cannot overwrite the newer pair or its completion marker",async t=>{
+  const {mf,db,state,tick}=await fixture(t);
+  state.latest=true;
+  await tick("11:05");
+  const old=state.index;
+  const post=async index=>mf.dispatchFetch("https://local/v1/sync-market",{method:"POST",
+    headers:{Authorization:"Bearer test-ingest","Content-Type":"application/json"},
+    body:JSON.stringify({...JSON.parse(index).entries[0],indexSha256:createHash("sha256").update(index).digest("hex")})});
+  state.checkedAt="2026-12-24T02:10:00Z";
+  const newer=JSON.stringify({...JSON.parse(old),checkedAt:state.checkedAt});
+  assert.equal((await post(newer)).status,200);
+  state.checkedAt=null;
+  assert.equal((await post(old)).status,409);
+  assert.equal(await (await mf.dispatchFetch(latestIndex)).text(),newer);
+  assert.equal((await db.prepare("SELECT count(*) n FROM completed").first()).n,1);
 });
