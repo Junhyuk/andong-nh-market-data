@@ -18,6 +18,14 @@ export function windowAt(ms) {
   return {day: dayAt(ms), active:date.getUTCDay()!==0 &&
     (late || (m>=520 && m<=1070 && m%5===0)),late};
 }
+export function nextCheck(ms,completed=false) {
+  let next=(Math.floor(ms/300000)+1)*300000;
+  const today=dayAt(ms);
+  for(;;next+=300000){
+    const {day,active,late}=windowAt(next);
+    if((active||late) && (!completed||day!==today))return next;
+  }
+}
 export function parseTitle(title) {
   const m=/(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*(?:일|(?=\())/.exec(title);
   if(!m)return "";
@@ -139,7 +147,7 @@ async function dispatch(env,publish=true) {
   if(!resp.ok)throw Error("dispatch failed "+resp.status);
   await resp.body?.cancel();
 }
-async function tick(ms,env,manual=false) {
+export async function tick(ms,env,manual=false) {
   const {day,active,late}=windowAt(ms);
   if(!active&&!late&&!manual)return "outside";
   const db=env.DB, slot=String(Math.floor(ms/300000));
@@ -163,6 +171,10 @@ async function tick(ms,env,manual=false) {
     await db.prepare("INSERT OR IGNORE INTO completed(day,board,post,digest,checked_at) VALUES(?,?,?,?,?)")
       .bind(day,item.boTable,item.wrId,item.sha256,iso(ms)).run();
     return "verified";
+  }
+  if(!env.ACTIONS_DISPATCH_TOKEN){
+    console.warn("Dispatch credential not configured. Official calendar only.");
+    return "calendar-only";
   }
   const claim=await db.prepare("INSERT OR IGNORE INTO dispatch_slots(slot,status,updated_at) VALUES(?,'pending',?)")
     .bind(slot,iso(ms)).run();
@@ -199,6 +211,10 @@ export default {
       return Response.json({schemaVersion:1,checkedAt,entries},{headers:{"Cache-Control":"public, max-age=60","X-Content-Type-Options":"nosniff"}});
     }
     if(request.method!=="POST" || !await authorized(request,env))return reply({ok:false},403);
+    if(path==="/v1/timer-start" || path==="/v1/timer-status"){
+      const timer=env.TIMER.getByName("andong-auction-calendar");
+      return reply(path.endsWith("-start")?await timer.start():await timer.status());
+    }
     if(path==="/v1/dispatch-preview"){
       try{await dispatch(env,false);return reply({ok:true});}
       catch(e){return reply({ok:false,error:e.message},502);}

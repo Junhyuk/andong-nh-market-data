@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Miniflare} from "miniflare";
 import {createHash} from "node:crypto";
-import {windowAt, parseTitle, validBoard} from "./worker.mjs";
+import {windowAt, parseTitle, validBoard, nextCheck} from "./worker.mjs";
 
 const local = (day,time) => Date.parse(day + "T" + time + ":00+09:00");
 test("KST window crosses UTC midnight and includes late retries", () => {
@@ -23,11 +23,11 @@ test("official titles and board IDs", () => {
 });
 const day="2026-12-24";
 const row={boTable:"price2025",wrId:"628",tradeDate:day,title:"2026년 12월 24일(목) 공판장 시세표"};
-async function fixture(t){
+async function fixture(t,dispatchEnabled=true){
   const calls=[];
   const state={latest:false,denied:false,stale:false};
-  const mf=new Miniflare({workers:[{name:"sync",modules:true,scriptPath:"worker.mjs",compatibilityDate:"2026-08-06",
-    d1Databases:["DB"],bindings:{ANDONG_DATE_INGEST_TOKEN:"test-ingest",ACTIONS_DISPATCH_TOKEN:"test-credential"},
+  const mf=new Miniflare({workers:[{name:"sync",modules:true,scriptPath:"timer.mjs",durableObjects:{TIMER:{className:"MarketTimer",useSQLite:true}},compatibilityDate:"2026-08-06",
+    d1Databases:["DB"],bindings:{ANDONG_DATE_INGEST_TOKEN:"test-ingest",ACTIONS_DISPATCH_TOKEN:dispatchEnabled?"test-credential":""},
     outboundService:async request=>{
       const url=new URL(request.url); calls.push(url.hostname+url.pathname);
       if(url.hostname==="api.github.com"){
@@ -113,4 +113,34 @@ test("authenticated smoke requests a read-only workflow and cannot publish",asyn
   assert.equal((await mf.dispatchFetch(url,{method:"POST"})).status,403);
   assert.equal((await mf.dispatchFetch(url,{method:"POST",headers:{Authorization:"Bearer test-ingest"}})).status,200);
   assert.equal(calls.filter(h=>h.startsWith("api.github.com")).length,1);
+});
+
+test("calendar remains usable before dispatch activation, without claiming a slot",async t=>{
+  const {db,calls,tick,mf}=await fixture(t,false);
+  await tick("11:10");
+  assert.equal((await db.prepare("SELECT count(*) n FROM dispatch_slots").first()).n,0);
+  assert.ok(!calls.some(h=>h.startsWith("api.github")));
+  const res=await mf.dispatchFetch("https://local/v1/auction-dates");
+  assert.deepEqual((await res.json()).entries,[row]);
+});
+
+test("next alarm skips Sundays except freshness checks and stops on a complete KST day",()=>{
+  assert.equal(nextCheck(local(day,"08:39")),local(day,"08:40"));
+  assert.equal(nextCheck(local(day,"11:04")),local(day,"11:05"));
+  assert.equal(nextCheck(local(day,"11:05")),local(day,"11:10"));
+  assert.equal(nextCheck(local(day,"17:50")),local(day,"18:30"));
+  assert.equal(nextCheck(local(day,"09:05"),true),local("2026-12-25","08:40"));
+  assert.equal(nextCheck(local("2026-12-26","10:25"),true),local("2026-12-27","18:30"));
+  assert.equal(nextCheck(local("2026-12-27","20:30")),local("2026-12-28","08:40"));
+  assert.equal(nextCheck(local("2026-12-31","20:30")),local("2027-01-01","08:40"));
+});
+test("dedicated timer can be armed only by an operator, and a second start cannot reset it",async t=>{
+  const {mf}=await fixture(t);
+  const url="https://local/v1/timer-start";
+  assert.equal((await mf.dispatchFetch(url,{method:"POST"})).status,403);
+  const post=async path=>(await mf.dispatchFetch(path,{method:"POST",headers:{Authorization:"Bearer test-ingest"}})).json();
+  const first=await post(url);
+  assert.ok(first.next>0);
+  assert.equal((await post(url)).next,first.next);
+  assert.equal((await post("https://local/v1/timer-status")).next,first.next);
 });
