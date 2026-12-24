@@ -751,7 +751,9 @@ def _worker_post(url, data, label):
             return json.loads(response.read(1024))
     except HTTPError as error:
         error.close()
-        kind = WorkerPending if error.code in (409, 503) else DiscoveryError
+        # During a Worker rollout one edge can still have the previous routes.
+        deploying = error.code == 404 and url == WORKER_URL + "sync-market"
+        kind = WorkerPending if deploying or error.code in (409, 503) else DiscoveryError
         raise kind(f"{label} failed HTTP {error.code}") from error
     except (OSError, HTTPException, ValueError) as error:
         raise DiscoveryError(f"{label} failed") from error

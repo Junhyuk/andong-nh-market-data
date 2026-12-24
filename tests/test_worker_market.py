@@ -54,6 +54,18 @@ class WorkerMarketTests(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {
             **self.entry, "indexSha256": hashlib.sha256(self.index).hexdigest()})
 
+    def test_rollout_404_is_retried_only_for_sync_and_does_not_repeat_success(self, opener):
+        opener.return_value.open.side_effect = [
+            HTTPError(WORKER_URL, 404, "old Worker route", {}, None),
+            Response(b'{"ok":true}'),
+        ]
+        pauses = []
+        verify_worker_market(self.index, self.price,
+                             get=lambda url: self.files[url] if opener.return_value.open.call_count == 2 else b"",
+                             pause=pauses.append)
+        self.assertEqual(opener.return_value.open.call_count, 2)
+        self.assertEqual(pauses, [3])
+
     def test_missing_index_and_transient_origin_lag(self, opener):
         opener.return_value.open.side_effect = [
             HTTPError(WORKER_URL, 409, "stale", {}, None),
