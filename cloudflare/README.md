@@ -1,0 +1,16 @@
+# Official calendar and publication checks
+
+This Worker reads the official 시세동향 menu and price board. Its public [auction dates](https://andong-nh-market-sync.junhyuk7-lee.workers.dev/v1/auction-dates) contain only board identifiers, post identifiers, titles, and Korean trading dates. The Worker parses the first page. The GitHub runner can also import official HTML listing pages into the same calendar. The date API never constructs dates from the GitHub price indexes. The existing version 1 price files remain usable on Android 86.
+
+## Operations
+
+1. Run `npm ci` and `npm test` here. The tests use an isolated Workers runtime with D1 and simulated external requests. Run `python3 -B -m unittest discover -s tests` from the repository root.
+2. Apply `schema.sql` to the dedicated D1 database and bind it as `DB` on the module Worker `andong-nh-market-sync`. Use the compatibility date `2026-08-06`. Deploy `worker.mjs` as the entry module, retaining the two secret bindings.
+3. Configure the same random `ANDONG_DATE_INGEST_TOKEN` as a repository Actions secret and a Worker secret. Use a separate Worker secret `ACTIONS_DISPATCH_TOKEN` restricted to Actions read/write on Junhyuk/andong-nh-market-data only. Keep all values out of source control and logs. Renew the dispatch credential before expiry.
+4. Run the manual `dates_only` workflow once for backfill or after a historical repair. It parses the official pages from 2025 onward, checks counts and uniqueness, sends batches of at most 100 entries with redirects disabled and verifies the public API. It has read-only repository access.
+5. Authenticated operator checks take a Bearer ingest credential. POST `/v1/check-source` reads the current official page. POST `/v1/dispatch-preview` starts a read-only GitHub preview to smoke-test the integration. POST `/v1/check-now` runs the ordinary guarded check outside the schedule. Import uses POST `/v1/official-listings`.
+6. Use UTC triggers `*/5 0-8,23 * * *` and `30 9,11 * * *`. The Worker checks the KST day and window before doing work. Only retire the legacy GitHub daily trigger after confirming the live preview and both triggers.
+
+The polling window is 08:40–17:50 KST Monday through Saturday. The 18:30 and 20:30 checks also cover long holidays, including Sundays, to keep the fallback index within Android's 48-hour cutoff. A stale page is checked independently at 15 minutes past the hour. An unavailable origin can be checked from the runner. A unique D1 claim limits automatic dispatch to one per five-minute slot. If the site changes, the next run rediscovers its menu. A malformed price file, transient dispatch failure or unverifiable date leaves the next slot eligible.
+
+The Worker verifies the publicly readable index, matched board/post/day, SHA-256, nonempty rows and prices against the independently parsed calendar. A successful Korean day is recorded in `completed`. Later scheduled ticks return before fetching the site or requesting another workflow. Manual preview, archive repair and explicit publication remain available. The next KST day gets a new key. Check the Worker logs for source, dispatch and public-verification failures and the workflow log for anonymous readback.

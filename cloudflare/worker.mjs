@@ -130,12 +130,12 @@ async function verifiedPrice(day,slot,expected) {
   }
   return item;
 }
-async function dispatch(env) {
+async function dispatch(env,publish=true) {
   if(!env.ACTIONS_DISPATCH_TOKEN)throw Error("missing dispatch binding");
   const resp=await fetch(DISPATCH,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(10000),
     headers:{Authorization:"Bearer "+env.ACTIONS_DISPATCH_TOKEN,"User-Agent":"AndongMarketSync/1.0",
       Accept:"application/vnd.github+json","Content-Type":"application/json"},
-    body:JSON.stringify({ref:"main",inputs:{publish:true,probe:true}})});
+    body:JSON.stringify({ref:"main",inputs:{publish,probe:true}})});
   if(!resp.ok)throw Error("dispatch failed "+resp.status);
   await resp.body?.cancel();
 }
@@ -199,6 +199,10 @@ export default {
       return Response.json({schemaVersion:1,checkedAt,entries},{headers:{"Cache-Control":"public, max-age=60","X-Content-Type-Options":"nosniff"}});
     }
     if(request.method!=="POST" || !await authorized(request,env))return reply({ok:false},403);
+    if(path==="/v1/dispatch-preview"){
+      try{await dispatch(env,false);return reply({ok:true});}
+      catch(e){return reply({ok:false,error:e.message},502);}
+    }
     if(path==="/v1/check-now"){
       try{return reply({ok:true,result:await tick(Date.now(),env,true)});}
       catch(e){return reply({ok:false,error:e.message},502);}

@@ -32,7 +32,7 @@ async function fixture(t){
       const url=new URL(request.url); calls.push(url.hostname+url.pathname);
       if(url.hostname==="api.github.com"){
         assert.equal(request.headers.get("Authorization"),"Bearer test-credential");
-        assert.equal((await request.json()).inputs.probe,true);
+        assert.deepEqual(await request.json(),{ref:"main",inputs:{probe:true,publish:!state.preview}});
         return new Response(null,{status:204});
       }
       if(url.hostname==="adnacf.co.kr"){
@@ -90,4 +90,27 @@ test("archive intake requires authentication and validates dates atomically",asy
   assert.equal((await ingest([row],"test-ingest")).status,200);
   assert.equal((await ingest([row],"test-ingest")).status,200);
   const resp=await mf.dispatchFetch("https://local/v1/auction-dates");assert.deepEqual((await resp.json()).entries,[row]);
+});
+test("stale HTTP 200 is independently checked at :15 and runner evidence survives stale origin",async t=>{
+  const {calls,state,tick,mf,db}=await fixture(t);
+  state.stale=true;
+  await tick("12:15");
+  assert.equal(calls.filter(c=>c.startsWith("api.github")).length,1);
+  const response=await mf.dispatchFetch("https://local/v1/official-listings",{method:"POST",
+    headers:{Authorization:"Bearer test-ingest","Content-Type":"application/json"},
+    body:JSON.stringify({schemaVersion:1,checkedAt:"2026-12-24T03:16:00Z",entries:[row]})});
+  assert.equal(response.status,200);
+  state.latest=true;
+  calls.length=0;
+  await tick("12:20");
+  assert.equal((await db.prepare("SELECT post FROM completed").first()).post,"628");
+  assert.ok(calls.every(h=>h.startsWith("raw.githubusercontent.com")));
+});
+test("authenticated smoke requests a read-only workflow and cannot publish",async t=>{
+  const {calls,mf,state}=await fixture(t);
+  state.preview=true;
+  const url="https://local/v1/dispatch-preview";
+  assert.equal((await mf.dispatchFetch(url,{method:"POST"})).status,403);
+  assert.equal((await mf.dispatchFetch(url,{method:"POST",headers:{Authorization:"Bearer test-ingest"}})).status,200);
+  assert.equal(calls.filter(h=>h.startsWith("api.github.com")).length,1);
 });
