@@ -212,8 +212,8 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(history["checkedAt"], "2028-01-31T03:17:00Z")
         self.assertEqual(unrelated.read_bytes(), b"untouched")
         self.assertEqual(hashlib.sha256((self.prices / "1.json").read_bytes()).hexdigest(), first["sha256"])
-        # Restored rows move back out of the historical index.
-        self.publish(site)
+        # Restored rows move back out of history without removing the latest trade.
+        self.publish(site_for(30, dates=[dt.date(2028, 1, 3)] + days[:29]))
         older = json.loads((self.root / "history-index.json").read_bytes())["entries"]
         self.assertNotIn("1", [row["wrId"] for row in older])
 

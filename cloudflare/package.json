@@ -1,0 +1,11 @@
+{
+  "name": "andong-nh-market-sync",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test.mjs"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260730.0"
+  }
+}

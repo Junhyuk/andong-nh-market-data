@@ -1,0 +1,93 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {Miniflare} from "miniflare";
+import {createHash} from "node:crypto";
+import {windowAt, parseTitle, validBoard} from "./worker.mjs";
+
+const local = (day,time) => Date.parse(day + "T" + time + ":00+09:00");
+test("KST window crosses UTC midnight and includes late retries", () => {
+  for (const t of ["08:40","11:05","17:50","18:30","20:30"])
+    assert.equal(windowAt(local("2026-12-28",t)).active,true);
+  for (const t of ["08:35","17:55","20:35"])
+    assert.equal(windowAt(local("2026-12-28",t)).active,false);
+  assert.equal(windowAt(local("2026-12-27","11:05")).active,false);
+  assert.equal(windowAt(local("2026-12-26","08:40")).day,"2026-12-26");
+  assert.equal(windowAt(local("2027-01-01","08:40")).day,"2027-01-01");
+});
+test("official titles and board IDs", () => {
+  assert.equal(parseTitle("2026년 12월 24일(목) 공판장 시세표"),"2026-12-24");
+  assert.equal(parseTitle("2026년 02월 29일(일) 공판장 시세표"),"");
+  assert.equal(validBoard("price_2027"),true);
+  assert.equal(validBoard("price2025&other=1"),false);
+});
+const day="2026-12-24";
+const row={boTable:"price2025",wrId:"628",tradeDate:day,title:"2026년 12월 24일(목) 공판장 시세표"};
+async function fixture(t){
+  const calls=[];
+  const state={latest:false,denied:false,stale:false};
+  const mf=new Miniflare({workers:[{name:"sync",modules:true,scriptPath:"worker.mjs",compatibilityDate:"2026-08-06",
+    d1Databases:["DB"],bindings:{ANDONG_DATE_INGEST_TOKEN:"test-ingest",ACTIONS_DISPATCH_TOKEN:"test-credential"},
+    outboundService:async request=>{
+      const url=new URL(request.url); calls.push(url.hostname+url.pathname);
+      if(url.hostname==="api.github.com"){
+        assert.equal(request.headers.get("Authorization"),"Bearer test-credential");
+        assert.equal((await request.json()).inputs.probe,true);
+        return new Response(null,{status:204});
+      }
+      if(url.hostname==="adnacf.co.kr"){
+        if(state.denied)return new Response(null,{status:403});
+        if(url.pathname==="/web/")return new Response('<a href="/web/bbs/board.php?bo_table=price2025">시세동향</a>');
+        const cur=state.stale?{...row,wrId:"627",title:"2026년 12월 23일(수) 공판장 시세표"}:row;
+        return new Response('<div class="board-list"><table><tbody><tr><td class="td-subject"><a href="/web/bbs/board.php?bo_table=price2025&amp;wr_id='+cur.wrId+'">'+cur.title+'</a></td></tr></tbody></table></div>');
+      }
+      assert.equal(url.hostname,"raw.githubusercontent.com");
+      const price=JSON.stringify({schemaVersion:1,boTable:row.boTable,wrId:row.wrId,tradeDate:day,rows:[["","미안마","특2","", "20","39","225,500","131,000","218,231"]]});
+      const sha256=createHash("sha256").update(price).digest("hex");
+      if(url.pathname.endsWith("628.json")) return new Response(state.bad ? "bad" : price);
+      return Response.json({schemaVersion:1,checkedAt:"2026-12-24T02:07:00Z",entries:state.latest?[{...row,verifiedAt:"2026-12-24T02:07:00Z",sha256}]:[]});
+    }}]});
+  t.after(()=>mf.dispose());
+  const db=await mf.getD1Database("DB");
+  for (const sql of readFileSync("schema.sql","utf8").split(";").filter(v=>v.trim()))await db.prepare(sql).run();
+  const worker=await mf.getWorker();
+  const tick=async(time,d=day)=>worker.scheduled({scheduledTime:local(d,time),cron:"*/5 * * * *"});
+  return {mf,db,calls,state,tick};
+}
+test("official parsed dates, one dispatch per slot, verified success stops further requests",async t=>{
+  const {mf,db,calls,state,tick}=await fixture(t);
+  await tick("11:05");await tick("11:05");
+  assert.equal(calls.filter(c=>c.startsWith("api.github")).length,1);
+  const api=await mf.dispatchFetch("https://local/v1/auction-dates");
+  assert.equal(api.status,200);
+  assert.deepEqual((await api.json()).entries,[row]);
+  state.latest=true;await tick("11:10");
+  assert.equal((await db.prepare("SELECT count(*) n FROM completed").first()).n,1);
+  const count=calls.length;
+  await tick("11:15");await tick("18:30");
+  assert.equal(calls.length,count);
+  state.latest=false;await tick("11:05","2026-12-28");assert.ok(calls.length>count);
+});
+test("denied source still checks on runner and invalid file cannot mark complete",async t=>{
+  const {db,calls,state,tick}=await fixture(t);
+  state.denied=true;state.latest=true;state.bad=true;
+  await tick("11:15");
+  assert.ok(calls.some(c=>c.startsWith("api.github")));
+  assert.equal((await db.prepare("SELECT count(*) n FROM completed").first()).n,0);
+});
+test("yesterday's listing alone cannot complete and does not cause a full run",async t=>{
+  const {calls,state,tick}=await fixture(t);
+  state.stale=true;await tick("09:00");
+  assert.ok(!calls.some(c=>c.startsWith("api.github")));
+});
+test("archive intake requires authentication and validates dates atomically",async t=>{
+  const {mf}=await fixture(t);
+  const ingest=(entries,token)=>mf.dispatchFetch("https://local/v1/official-listings",{method:"POST",
+    headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+    body:JSON.stringify({schemaVersion:1,checkedAt:"2026-12-24T02:12:00Z",entries})});
+  assert.equal((await ingest([row],"wrong")).status,403);
+  assert.equal((await ingest([row,{...row,tradeDate:"2030-02-01"}],"test-ingest")).status,400);
+  assert.equal((await ingest([row],"test-ingest")).status,200);
+  assert.equal((await ingest([row],"test-ingest")).status,200);
+  const resp=await mf.dispatchFetch("https://local/v1/auction-dates");assert.deepEqual((await resp.json()).entries,[row]);
+});

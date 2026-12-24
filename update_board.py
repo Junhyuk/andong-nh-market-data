@@ -30,6 +30,9 @@ SEARCH_URL = f"https://{HOST}/web/bbs/search.php?" + urlencode({
     "stx": SEARCH_QUERY,
 })
 PUBLIC_URL = "https://raw.githubusercontent.com/Junhyuk/andong-nh-market-data/main/board.json"
+WORKER_URL = "https://andong-nh-market-sync.junhyuk7-lee.workers.dev/v1/"
+DATE_INGEST_URL = WORKER_URL + "official-listings"
+DATE_READ_URL = WORKER_URL + "auction-dates"
 BOARD_NAME = re.compile(r"price_?[0-9]{4}")
 POST_ID = re.compile(r"[1-9][0-9]{0,17}")
 TOTAL = re.compile(r"Total\s+(0|[1-9][0-9]*|[1-9][0-9]{0,2}(?:,[0-9]{3})+)\s*건\s+([1-9][0-9]*)\s*페이지")
@@ -317,7 +320,16 @@ def fetch_detail(fetch, listing_url, table, row):
     return next(detail.elements("article", css_class="board-view"))
 
 
-def discover_board(fetch):
+def first_page(fetch, table):
+    listing_url = f"{BOARD_URL}?bo_table={table}"
+    listing = PageParser(fetch(listing_url)).root
+    if menu_boards(listing, listing_url) - {table}:
+        raise DiscoveryError("Listing navigation points to another current board")
+    total, posts = listing_posts(listing, listing_url, table)
+    return listing_url, table, total, posts, listing
+
+
+def discover_board(fetch, *, listing_only=False):
     failures = []
     for label, source in (("official site search", SEARCH_URL), ("official homepage", HOME_URL)):
         try:
@@ -330,11 +342,10 @@ def discover_board(fetch):
             if len(boards) != 1:
                 raise DiscoveryError("Expected one unambiguous official 시세동향 board link")
             table = boards.pop()
-            listing_url = f"{BOARD_URL}?bo_table={table}"
-            listing = PageParser(fetch(listing_url)).root
-            if menu_boards(listing, listing_url) - {table}:
-                raise DiscoveryError("Listing navigation points to another current board")
-            total, posts = listing_posts(listing, listing_url, table)
+            result = first_page(fetch, table)
+            if listing_only:
+                return result
+            listing_url, table, total, posts, _ = result
             first = fetch_detail(fetch, listing_url, table, posts[0]) if posts else None
             LOG.info("Verified %s using %s", listing_url, label)
             return listing_url, table, total, posts, first
@@ -440,8 +451,12 @@ def trading_window(items, date_key):
     return [items[i] for i in sorted(chosen)]
 
 
-def recent_prices(fetch, cached, today):
-    listing_url, table, total, posts, first = discover_board(fetch)
+def recent_prices(fetch, cached, today, listing=None):
+    if listing is None:
+        listing_url, table, total, posts, first = discover_board(fetch)
+    else:
+        listing_url, table, total, posts, _ = listing
+        first = fetch_detail(fetch, listing_url, table, posts[0]) if posts else None
     page = 1
     while True:
         if len({post for post, _, _ in posts}) != len(posts) or len(posts) > total:
@@ -514,16 +529,99 @@ def rollover(root, entries, checked_at, cached, refreshed):
     return history_bytes(history.values(), checked_at), (json.dumps(retained, indent=2) + "\n").encode()
 
 
+def probe_snapshot(root, cached, instant):
+    """Only a complete, recent v1 checkout can short-circuit official discovery."""
+    pointer = root / "board.json"
+    if not (cached and pointer.is_file() and (root / HISTORY).is_file()):
+        return None
+    payload = pointer.read_bytes()
+    board = json.loads(payload)
+    index = json.loads((root / INDEX).read_bytes())
+    checked = dt.datetime.strptime(index["checkedAt"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    if checked > instant:
+        raise DiscoveryError("Future verification timestamp in checkout")
+    url = board.get("listingUrl", "")
+    link = board_link(url, HOME_URL)
+    if (not link or url != f"{BOARD_URL}?bo_table={link[0]}"
+            or board != {"schemaVersion": 1, "listingUrl": url, "checkedAt": index["checkedAt"]}
+            or instant - checked >= dt.timedelta(hours=24)
+            or len(cached) != len(index["entries"])):
+        return None
+    latest = index["entries"][0]
+    verified = dt.datetime.strptime(latest["verifiedAt"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    today = instant.astimezone(KST).date()
+    if (verified > checked or latest["tradeDate"] > today.isoformat()
+            or latest["tradeDate"] < max(identity["tradeDate"] for identity, _ in cached.values())):
+        raise DiscoveryError("Invalid latest verification in checkout")
+    done = (latest["boTable"] == link[0] and verified.astimezone(KST).date() == today
+            and latest["tradeDate"] == today.isoformat())
+    return payload, link[0], done
+
+
+def official_entries(fetch, listing, today):
+    url, table, total, posts, _ = listing
+    if len(posts) > total or len({row[0] for row in posts}) != len(posts):
+        raise DiscoveryError("Inconsistent official listing post count")
+    entries = []
+    for post, title, day in posts:
+        # The original 321 headline says Thursday's date with Friday's weekday.
+        # Match the audited correction only with evidence from the sheet itself.
+        if (table, post, day) == ("price2025", "321", dt.date(2025, 12, 25)):
+            article = fetch_detail(fetch, url, table, (post, title, day))
+            if not (re.search(r"\(\s*금\s*\)", title) and any(
+                    re.search(r"2025년\s*12월\s*26(?![0-9])", cell.text())
+                    for content in article.elements(css_class="view-content")
+                    for cell in content.elements("td"))):
+                raise DiscoveryError("Unconfirmed date for price2025/321")
+            day = dt.date(2025, 12, 26)
+        if day > today:
+            raise DiscoveryError("Future trading date in listing")
+        if day.year >= 2025 and day.weekday() != 6:
+            entries.append({"boTable": table, "wrId": post, "tradeDate": day.isoformat(), "title": title})
+    return entries
+
+
 def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.timezone.utc),
-                 preview_root=None):
+                 preview_root=None, probe=False, on_listing=None):
     root = path.parent if path else preview_root
     # Retain the lightweight pointer-only preview for callers that supply no directory.
-    today = now().astimezone(KST).date()
+    instant = now()
+    today = instant.astimezone(KST).date()
     if root is None:
         listing_url, prices = discover(fetch), []
     else:
         cached = previous_prices(root)
-        listing_url, prices, refreshed = recent_prices(fetch, cached, today)
+        snapshot = probe_snapshot(root, cached, instant) if probe else None
+        listing = None
+        if snapshot:
+            payload, table, complete = snapshot
+            if complete:
+                LOG.info("Already verified prices for %s KST. No source requests.", today)
+                return payload
+            try:
+                listing = first_page(fetch, table)
+            except AccessDenied:
+                raise
+            except DiscoveryError as error:
+                LOG.info("Re-discovering current board: %s", error)
+        if probe or on_listing:
+            listing = listing or discover_board(fetch, listing_only=True)
+            rows = official_entries(fetch, listing, today)
+            active = [item for (board, _), (item, _) in cached.items() if board == listing[1]]
+            newest = lambda item: (item["tradeDate"], int(item["wrId"]))
+            if active and (not rows or max(map(newest, rows)) < max(map(newest, active))):
+                raise DiscoveryError("Latest official listing regressed")
+            if on_listing and rows:
+                on_listing(rows)
+            if snapshot and listing[1] == table and all(
+                    (table, row["wrId"]) in cached and
+                    cached[table, row["wrId"]][0]["tradeDate"] == row["tradeDate"] for row in rows):
+                LOG.info("No new trading date. Keeping current public bytes.")
+                return payload
+        listing_url, prices, refreshed = recent_prices(fetch, cached, today, listing)
+        if cached and (not prices or prices[0][0]["tradeDate"] < max(
+                identity["tradeDate"] for identity, _ in cached.values())):
+            raise DiscoveryError("Latest trading date regressed")
     if prices and prices[0][0]["tradeDate"] > today.isoformat():
         raise DiscoveryError("Future trading date in source")
     checked_at = timestamp(now())
@@ -599,20 +697,130 @@ def verify_published(expected, *, fetch=fetch_public, pause=time.sleep):
     raise DiscoveryError("Anonymous public file did not match: " + ", ".join(pending))
 
 
+def archive_dates(fetch, today):
+    """Read official current and historical listing pages, never GitHub dates."""
+    current = discover_board(fetch, listing_only=True)
+    current_url, active, _, _, page = current
+    boards = [active]
+    for anchor in page.elements("a"):
+        years = re.fullmatch(r"(\d{4})(?:\s*[~～-]\s*(\d{4}))?", anchor.text())
+        link = board_link(anchor.attrs.get("href", ""), current_url)
+        if years and int(years[2] or years[1]) >= 2025 and link and link[0] not in boards:
+            boards.append(link[0])
+    entries = []
+    for table in boards:
+        url = f"{BOARD_URL}?bo_table={table}"
+        if table == active:
+            _, _, total, posts, _ = current
+        else:
+            total, posts = listing_posts(PageParser(fetch(url)).root, url, table)
+        number = 1
+        while len(posts) < total:
+            number += 1
+            if number > 100:
+                raise DiscoveryError("Official archive exceeds 100 pages per board")
+            next_url = f"{url}&page={number}"
+            count, more = listing_posts(PageParser(fetch(next_url)).root, next_url, table, number)
+            if count != total:
+                raise DiscoveryError("Official archive changed while reading")
+            posts.extend(more)
+        entries.extend(official_entries(fetch, (url, table, total, posts, None), today))
+    if not entries:
+        raise DiscoveryError("Official archive contained no trading dates")
+    return entries
+
+
+def send_dates(entries, *, now=lambda: dt.datetime.now(dt.timezone.utc)):
+    token = os.environ.get("ANDONG_DATE_INGEST_TOKEN")
+    if not token:
+        raise DiscoveryError("Missing calendar ingest credential")
+    checked_at = timestamp(now())
+    for start in range(0, len(entries), 100):
+        batch = entries[start:start + 100]
+        data = {"schemaVersion": 1, "checkedAt": checked_at, "entries": batch}
+        request = Request(DATE_INGEST_URL, data=json.dumps(data, ensure_ascii=False).encode(),
+                          headers={"Content-Type": "application/json", "Accept": "application/json"})
+        request.add_unredirected_header("Authorization", "Bearer " + token)
+        try:
+            with build_opener(RejectRedirects()).open(request, timeout=20) as response:
+                if response.status != 200 or response.geturl() != DATE_INGEST_URL:
+                    raise DiscoveryError("Unexpected calendar response")
+                ack = json.loads(response.read(1024))
+                if ack != {"ok": True, "accepted": len(batch)}:
+                    raise DiscoveryError("Calendar did not acknowledge all dates")
+        except (OSError, HTTPException, ValueError) as error:
+            raise DiscoveryError("Calendar delivery failed") from error
+    LOG.info("Calendar accepted %d official listing entries", len(entries))
+
+
+def try_send_dates(entries):
+    # Never withhold the GitHub price publication on a calendar outage.
+    # The public verification step independently checks and repairs a missed date.
+    try:
+        send_dates(entries)
+    except DiscoveryError as error:
+        LOG.warning("Calendar delivery pending: %s", error)
+
+
+def verify_calendar(expected, *, fetch=fetch_html, get=fetch_public, send=send_dates, today=None):
+    """Confirm the latest date or full bootstrap. Repair using fresh site data only."""
+    def key(row):
+        return row["boTable"], row["wrId"], row["tradeDate"]
+
+    def confirmed():
+        try:
+            data = json.loads(get(f"{DATE_READ_URL}?verify={time.time_ns()}"))
+        except AccessDenied:
+            raise
+        except DiscoveryError:
+            return False  # The calendar returns 503 before its first import.
+        actual = {key(row): row["title"] for row in data["entries"]}
+        return data["schemaVersion"] == 1 and all(
+            key(row) in actual and ("title" not in row or actual[key(row)] == row["title"])
+            for row in expected)
+
+    if not expected or confirmed():
+        return
+    if len(expected) == 1 and "title" not in expected[0]:
+        table = expected[0]["boTable"]
+        if not BOARD_NAME.fullmatch(table):
+            raise DiscoveryError("Invalid official board")
+        entries = official_entries(fetch, first_page(fetch, table), today or dt.datetime.now(KST).date())
+        if key(expected[0]) in {key(row) for row in entries}:
+            send(entries)
+            if confirmed():
+                return
+    raise DiscoveryError("Public calendar is missing verified trading dates")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     discovery = commands.add_parser("discover", help="Verify the board and recent prices, then print the pointer")
     discovery.add_argument("--write", type=Path, help="Write this pointer and the feed in its parent directory")
+    discovery.add_argument("--probe", action="store_true", help="Avoid rewriting a verified unchanged feed")
+    discovery.add_argument("--sync-dates", action="store_true", help="Also send live listing dates to the Worker")
+    commands.add_parser("dates-only", help="Bootstrap the calendar directly from all 2025+ listing pages")
     verification = commands.add_parser("verify", help="Compare the local feed against public raw GitHub")
     verification.add_argument("--file", type=Path, required=True)
+    verification.add_argument("--check-dates", action="store_true", help="Confirm and repair latest calendar date")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         if args.command == "discover":
-            sys.stdout.buffer.write(update_board(args.write, preview_root=Path.cwd()))
+            sys.stdout.buffer.write(update_board(args.write, preview_root=Path.cwd(), probe=args.probe,
+                                                 on_listing=try_send_dates if args.sync_dates else None))
+        elif args.command == "dates-only":
+            entries = archive_dates(fetch_html, dt.datetime.now(KST).date())
+            send_dates(entries)
+            verify_calendar(entries)
+            LOG.info("Public calendar verified for %d official dates", len(entries))
         else:
             verify_published(args.file)
+            if args.check_dates:
+                latest = json.loads((args.file.parent / INDEX).read_bytes())["entries"][:1]
+                verify_calendar(latest)
+                LOG.info("Calendar verification complete")
     except (DiscoveryError, OSError, ValueError, KeyError, TypeError) as error:
         LOG.error("Market board update failed: %s", error)
         return 1

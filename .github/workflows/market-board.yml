@@ -9,6 +9,14 @@ on:
         description: Publish the verified pointer and price files to main
         type: boolean
         default: false
+      probe:
+        description: Skip an already verified Korean trading day or unchanged recent listing
+        type: boolean
+        default: false
+      dates_only:
+        description: Import official 2025+ listing dates to Cloudflare only (no price publication)
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -21,7 +29,7 @@ env:
 
 jobs:
   preview:
-    if: github.event_name == 'workflow_dispatch' && !inputs.publish
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish && !inputs.dates_only
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:
@@ -33,14 +41,40 @@ jobs:
       - name: Run fixture tests
         run: python3 -m unittest discover -s tests -v
       - name: Preview live board and recent prices without writing
-        run: python3 update_board.py discover
+        env:
+          PROBE: ${{ inputs.probe }}
+        run: |
+          args=()
+          if [[ "$PROBE" == "true" ]]; then args+=(--probe); fi
+          python3 update_board.py discover "${args[@]}"
+
+  dates:
+    if: >-
+      github.repository == 'Junhyuk/andong-nh-market-data' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.dates_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Run fixture tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Import official trading dates and verify the public calendar
+        env:
+          ANDONG_DATE_INGEST_TOKEN: ${{ secrets.ANDONG_DATE_INGEST_TOKEN }}
+        run: python3 update_board.py dates-only
 
   publish:
     if: >-
       github.repository == 'Junhyuk/andong-nh-market-data' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish))
+      (github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.dates_only))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -51,9 +85,16 @@ jobs:
           ref: main
       - name: Run fixture tests
         run: python3 -m unittest discover -s tests -v
-      - name: Discover, validate, and publish
+      - name: Discover, validate, and send official listing dates
+        env:
+          PROBE: ${{ github.event_name == 'schedule' || inputs.probe }}
+          ANDONG_DATE_INGEST_TOKEN: ${{ secrets.ANDONG_DATE_INGEST_TOKEN }}
         run: |
-          python3 update_board.py discover --write board.json
+          args=()
+          if [[ "$PROBE" == "true" ]]; then args+=(--probe); fi
+          python3 update_board.py discover --write board.json --sync-dates "${args[@]}"
+      - name: Publish changed price files
+        run: |
           git add -- board.json market-index.json history-index.json .github/price-checks.json
           if [ -d prices ] || git ls-files --error-unmatch -- prices >/dev/null 2>&1; then
             git add -A -- prices
@@ -65,5 +106,7 @@ jobs:
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -m 'Refresh market board and recent prices'
           git push origin HEAD:refs/heads/main
-      - name: Verify anonymous access to the pointer, index, and latest prices
-        run: python3 update_board.py verify --file board.json
+      - name: Verify anonymous price access and calendar delivery
+        env:
+          ANDONG_DATE_INGEST_TOKEN: ${{ secrets.ANDONG_DATE_INGEST_TOKEN }}
+        run: python3 update_board.py verify --file board.json --check-dates
