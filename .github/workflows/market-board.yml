@@ -1,8 +1,6 @@
 name: Market board pointer
 
 on:
-  schedule:
-    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       publish:
@@ -73,8 +71,7 @@ jobs:
     if: >-
       github.repository == 'Junhyuk/andong-nh-market-data' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.dates_only))
+      github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.dates_only
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -87,7 +84,7 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Discover, validate, and send official listing dates
         env:
-          PROBE: ${{ github.event_name == 'schedule' || inputs.probe }}
+          PROBE: ${{ inputs.probe }}
           ANDONG_DATE_INGEST_TOKEN: ${{ secrets.ANDONG_DATE_INGEST_TOKEN }}
         run: |
           args=()
