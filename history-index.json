@@ -1,7 +1,14 @@
 {
   "schemaVersion": 1,
-  "checkedAt": "2026-12-27T09:30:25Z",
+  "checkedAt": "2026-12-28T00:40:22Z",
   "entries": [
+    {
+      "boTable": "price2025",
+      "wrId": "601",
+      "tradeDate": "2026-11-23",
+      "sha256": "954c32b05afba7ed15879cb02cb2a45a041a07eff2888489f1a3e120a038f78a",
+      "verifiedAt": "2026-12-23T13:13:16Z"
+    },
     {
       "boTable": "price2025",
       "wrId": "600",

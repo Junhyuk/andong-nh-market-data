@@ -1,7 +1,14 @@
 {
   "schemaVersion": 1,
-  "checkedAt": "2026-12-27T09:30:25Z",
+  "checkedAt": "2026-12-28T00:40:22Z",
   "entries": [
+    {
+      "boTable": "price2025",
+      "wrId": "631",
+      "tradeDate": "2026-12-28",
+      "sha256": "c23d3c19ecacd42d9837832d67be969936ba5f1a9ebe0cc3f62683c2289e6279",
+      "verifiedAt": "2026-12-28T00:40:22Z"
+    },
     {
       "boTable": "price2025",
       "wrId": "630",
@@ -112,7 +119,7 @@
       "wrId": "615",
       "tradeDate": "2026-12-09",
       "sha256": "17223df238dba7b37e32f62a63f4aa2b65ae475582aec7bf46f8bee479f7c854",
-      "verifiedAt": "2026-12-23T13:13:16Z"
+      "verifiedAt": "2026-12-28T00:40:22Z"
     },
     {
       "boTable": "price2025",
@@ -203,13 +210,6 @@
       "wrId": "602",
       "tradeDate": "2026-11-24",
       "sha256": "0ff722a87f4c5865212e79fba6430309c6b03b3c9f074f4daf1d1d297965a97f",
-      "verifiedAt": "2026-12-23T13:13:16Z"
-    },
-    {
-      "boTable": "price2025",
-      "wrId": "601",
-      "tradeDate": "2026-11-23",
-      "sha256": "954c32b05afba7ed15879cb02cb2a45a041a07eff2888489f1a3e120a038f78a",
       "verifiedAt": "2026-12-23T13:13:16Z"
     }
   ]
