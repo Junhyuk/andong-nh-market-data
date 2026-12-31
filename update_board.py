@@ -88,7 +88,10 @@ def fetch_bytes(url, accept, max_bytes):
 def fetch_html(url):
     # Keep official-site traffic serial and spaced, including discovery.
     time.sleep(1.25)
-    payload, headers = fetch_bytes(url, "text/html", 8 * 1024 * 1024)
+    try:
+        payload, headers = fetch_bytes(url, "text/html", 8 * 1024 * 1024)
+    except AccessDenied as error:
+        raise AccessDenied(f"Official site {urlsplit(url).path}: {error}") from error
     if headers.get_content_type() != "text/html":
         raise DiscoveryError("Official response is not HTML")
     try:
@@ -380,6 +383,9 @@ INDEX = "market-index.json"
 HISTORY = "history-index.json"
 CHECKS = ".github/price-checks.json"
 KST = dt.timezone(dt.timedelta(hours=9))
+# Official auction closure (KST), mapped to the last expected trading session.
+# https://adnacf.co.kr/web/data/editor/2612/2e3049d4c84d78e49ac5ca350150df5e_1798073713_2612.png
+CLOSED_SESSIONS = {dt.date(2027, 1, day): "2026-12-31" for day in (1, 2, 3)}
 
 
 def timestamp(instant):
@@ -530,7 +536,7 @@ def rollover(root, entries, checked_at, cached, refreshed):
 
 
 def probe_snapshot(root, cached, instant):
-    """Only a complete, recent v1 checkout can short-circuit official discovery."""
+    """Check the complete v1 checkout before skipping any official requests."""
     pointer = root / "board.json"
     if not (cached and pointer.is_file() and (root / HISTORY).is_file()):
         return None
@@ -544,17 +550,27 @@ def probe_snapshot(root, cached, instant):
     link = board_link(url, HOME_URL)
     if (not link or url != f"{BOARD_URL}?bo_table={link[0]}"
             or board != {"schemaVersion": 1, "listingUrl": url, "checkedAt": index["checkedAt"]}
-            or instant - checked >= dt.timedelta(hours=24)
             or len(cached) != len(index["entries"])):
         return None
     latest = index["entries"][0]
     verified = dt.datetime.strptime(latest["verifiedAt"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    today = instant.astimezone(KST).date()
+    local = instant.astimezone(KST)
+    today = local.date()
     if (verified > checked or latest["tradeDate"] > today.isoformat()
             or latest["tradeDate"] < max(identity["tradeDate"] for identity, _ in cached.values())):
         raise DiscoveryError("Invalid latest verification in checkout")
+    # Keep the 18:30 and 20:30 freshness checks, even during long closures.
+    if (local.time() < dt.time(18, 30) and latest["tradeDate"] == CLOSED_SESSIONS.get(today)
+            and verified.astimezone(KST).date().isoformat() >= latest["tradeDate"]):
+        LOG.info("Auction closed on %s KST. Keeping verified %s prices and timestamps.",
+                 today, latest["tradeDate"])
+        return payload, link[0], True
+    if instant - checked >= dt.timedelta(hours=24):
+        return None
     done = (latest["boTable"] == link[0] and verified.astimezone(KST).date() == today
             and latest["tradeDate"] == today.isoformat())
+    if done:
+        LOG.info("Already verified prices for %s KST. No source requests.", today)
     return payload, link[0], done
 
 
@@ -596,7 +612,6 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
         if snapshot:
             payload, table, complete = snapshot
             if complete:
-                LOG.info("Already verified prices for %s KST. No source requests.", today)
                 return payload
             try:
                 listing = first_page(fetch, table)
