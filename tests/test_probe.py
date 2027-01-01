@@ -40,7 +40,7 @@ class ProbeTests(unittest.TestCase):
         site.requests.clear()
         sent = []
         for day in (1, 2, 3, 10):
-            for hour, minute in ((0, 0), (8, 40), (17, 50), (18, 30), (20, 30), (23, 59)):
+            for hour, minute in ((0, 0), (9, 30), (17, 50), (18, 30), (20, 30), (23, 59)):
                 at = dt.datetime(2027, 1, day, hour, minute, tzinfo=KST)
                 self.assertEqual(self.run_probe(site, at.astimezone(dt.timezone.utc),
                                                 on_listing=sent.extend), payload)
@@ -63,6 +63,18 @@ class ProbeTests(unittest.TestCase):
                 op.assert_not_called()
         self.assertEqual(self.files(), {})
 
+    def test_first_eligible_second_kst(self):
+        start = dt.datetime(2027, 1, 4, 0, 30, tzinfo=dt.timezone.utc)
+        site = site_for(1, end=start.date())
+        early = start - dt.timedelta(seconds=1)
+        self.run_probe(site, early)
+        self.assertEqual(site.requests, [])
+        with patch("sys.argv", ["update_board.py", "dates-only"]), patch("update_board.archive_dates") as op:
+            self.assertEqual(main(now=early), 0)
+            op.assert_not_called()
+        self.run_probe(site, start)
+        self.assertTrue(site.requests)
+
     def test_reopening_resumes_and_detects_board_change(self):
         start = dt.datetime(2026, 12, 31, 9, 40, tzinfo=KST)
         site = site_for(2, "price2025", start.date())
@@ -71,7 +83,7 @@ class ProbeTests(unittest.TestCase):
         site.requests.clear()
         site.pages[BOARD + "price2025"] = AccessDenied("HTTP 403")
         with self.assertRaises(AccessDenied):
-            self.run_probe(site, dt.datetime(2027, 1, 4, 8, 40, tzinfo=KST))
+            self.run_probe(site, dt.datetime(2027, 1, 4, 9, 30, tzinfo=KST))
         self.assertEqual(site.requests, [BOARD + "price2025"])
         self.assertEqual(self.files(), before)
         opening = dt.datetime(2027, 1, 4, 9, 40, tzinfo=KST)
@@ -121,17 +133,17 @@ class ProbeTests(unittest.TestCase):
         self.run_probe(site, closed)
         self.assertEqual(site.requests, [])
         self.assertEqual(target.read_bytes(), b"broken")
-        self.run_probe(site, dt.datetime(2027, 1, 4, 8, 40, tzinfo=KST))
+        self.run_probe(site, dt.datetime(2027, 1, 4, 9, 30, tzinfo=KST))
         self.assertEqual(target.read_bytes(), saved)
 
     def test_same_korean_day_short_circuits_and_next_day_checks_just_official_listing(self):
-        # KST Monday 00:01 and 23:59 are different UTC days.
-        start = dt.datetime(2028, 1, 30, 15, 1, tzinfo=dt.timezone.utc)
+        # Just under 24 hours old when the following session opens.
+        start = dt.datetime(2028, 1, 31, 0, 31, tzinfo=dt.timezone.utc)
         site = site_for(2)
         pointer = self.run_probe(site, start)
         before = self.files()
         site.requests.clear()
-        self.assertEqual(self.run_probe(site, start + dt.timedelta(hours=23, minutes=58)), pointer)
+        self.assertEqual(self.run_probe(site, start + dt.timedelta(hours=14, minutes=28)), pointer)
         self.assertEqual(site.requests, [])
         self.assertEqual(self.files(), before)
         self.assertEqual(self.run_probe(site, start + dt.timedelta(hours=23, minutes=59)), pointer)
@@ -194,7 +206,7 @@ class ProbeTests(unittest.TestCase):
         self.run_probe(old)
         new = site_for(1, "price_2028", end=dt.date(2028, 2, 1))
         new.pages[BOARD + "price2027"] = old.pages[BOARD + "price2027"] + menu(BOARD + "price_2028")
-        pointer = self.run_probe(new, NOW + dt.timedelta(hours=15))
+        pointer = self.run_probe(new, NOW + dt.timedelta(hours=22))
         self.assertEqual(json.loads(pointer)["listingUrl"], BOARD + "price_2028")
 
     def test_empty_new_board_reuses_recent_predecessor_without_frequent_commits(self):

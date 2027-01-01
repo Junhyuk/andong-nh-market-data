@@ -39,5 +39,5 @@ class CalendarTest(TestCase):
         self.assertEqual(CLOSED_SESSIONS, days)
         sundays = {date(2027, 1, 3) + timedelta(weeks=i) for i in range(52)}
         for day in days | sundays:
-            instant = datetime.combine(day, time(8, 40), KST)
+            instant = datetime.combine(day, time(9, 30), KST)
             self.assertEqual(update_board(fetch=self.fail, now=lambda: instant), b"")

@@ -15,13 +15,13 @@ const {windowAt,nextCheck}=await compiled(fixtureCalendar);
 
 const local = (day,time) => Date.parse(day + "T" + time + ":00+09:00");
 test("KST window crosses UTC midnight and includes late retries", () => {
-  for (const t of ["08:40","11:05","17:50","18:30","20:30"])
+  for (const t of ["09:30","11:05","17:50","18:30","20:30"])
     assert.equal(windowAt(local("2026-12-28",t)).active,true);
-  for (const t of ["08:35","17:55","20:35"])
+  for (const t of ["08:40","09:25","09:29","17:55","20:35"])
     assert.equal(windowAt(local("2026-12-28",t)).active,false);
   assert.equal(windowAt(local("2026-12-27","11:05")).active,false);
-  assert.equal(windowAt(local("2026-12-26","08:40")).day,"2026-12-26");
-  assert.equal(windowAt(local("2027-01-01","08:40")).day,"2027-01-01");
+  assert.equal(windowAt(local("2026-12-26","09:30")).day,"2026-12-26");
+  assert.equal(windowAt(local("2027-01-01","09:30")).day,"2027-01-01");
 });
 test("closed KST days skip all slots, including stale alarms, failures and check-now",async ()=>{
   const packaged=await compiled(calendar);
@@ -36,8 +36,8 @@ test("closed KST days skip all slots, including stale alarms, failures and check
     }
     assert.equal(await runTick(start,{},true),"closed");
   }
-  assert.equal(nextCheck(local("2027-01-01","08:40")),local("2027-01-04","08:40"));
-  assert.equal(windowAt(local("2027-01-04","08:40")).active,true);
+  assert.equal(nextCheck(local("2027-01-01","09:30")),local("2027-01-04","09:30"));
+  assert.equal(windowAt(local("2027-01-04","09:30")).active,true);
   assert.equal(windowAt(local("2026-12-26","20:30")).late,true);
 });
 test("closed alarms do not request the origin or GitHub and preserve the D1 snapshot",async t=>{
@@ -48,12 +48,31 @@ test("closed alarms do not request the origin or GitHub and preserve the D1 snap
   calls.length=0;
   state.denied=true;
   for(const d of ["2027-01-01","2027-01-02","2027-01-03","2027-01-10"])
-    for(const tm of ["08:40","12:15","18:30","20:30"])await tick(tm,d);
+    for(const tm of ["09:30","12:15","18:30","20:30"])await tick(tm,d);
   assert.deepEqual(calls,[]);
   assert.equal((await db.prepare("SELECT count(*) n FROM dispatch_slots").first()).n,0);
   assert.equal(await (await mf.dispatchFetch("https://local/v1/market-index.json")).text(),before);
-  await tick("08:40","2027-01-04");
+  await tick("09:30","2027-01-04");
   assert.ok(calls.some(c=>c.startsWith("api.github.com")));
+});
+test("09:30 KST is the first slot after an old alarm, including manual probes",async t=>{
+  const first=local(day,"09:30");
+  assert.equal(nextCheck(local(day,"08:40")),first);
+  assert.equal(nextCheck(first-1),first);
+  assert.equal(nextCheck(first),first+300000);
+  assert.equal(await runTick(first-1,{},true),"outside");
+  const {mf,tick,calls}=await fixture(t,true,first-1);
+  await tick("08:40");
+  await tick("17:50","2026-12-23");
+  for(const route of ["check-now","check-source","dispatch-preview","sync-market"]){
+    const r=await mf.dispatchFetch("https://local/v1/"+route,
+      {method:"POST",headers:{Authorization:"Bearer test-ingest"}});
+    assert.deepEqual(await r.json(),{ok:true,result:"outside"});
+  }
+  assert.deepEqual(calls,[]);
+  const open=await fixture(t,true,first);
+  await open.tick("09:30");
+  assert.ok(open.calls.some(c=>c.startsWith("adnacf.co.kr")));
 });
 test("official titles and board IDs", () => {
   assert.equal(parseTitle("2026년 12월 24일(목) 공판장 시세표"),"2026-12-24");
@@ -125,7 +144,8 @@ test("denied source still checks on runner and invalid file cannot mark complete
 });
 test("yesterday's listing alone cannot complete and does not cause a full run",async t=>{
   const {calls,state,tick}=await fixture(t);
-  state.stale=true;await tick("09:00");
+  state.stale=true;await tick("09:30");
+  assert.ok(calls.some(c=>c.startsWith("adnacf.co.kr")));
   assert.ok(!calls.some(c=>c.startsWith("api.github")));
 });
 test("archive intake requires authentication and validates dates atomically",async t=>{
@@ -173,14 +193,14 @@ test("calendar remains usable before dispatch activation, without claiming a slo
 });
 
 test("next alarm skips entire closures and stops on a complete KST day",()=>{
-  assert.equal(nextCheck(local(day,"08:39")),local(day,"08:40"));
+  assert.equal(nextCheck(local(day,"09:29")),local(day,"09:30"));
   assert.equal(nextCheck(local(day,"11:04")),local(day,"11:05"));
   assert.equal(nextCheck(local(day,"11:05")),local(day,"11:10"));
   assert.equal(nextCheck(local(day,"17:50")),local(day,"18:30"));
-  assert.equal(nextCheck(local(day,"09:05"),true),local("2026-12-25","08:40"));
-  assert.equal(nextCheck(local("2026-12-26","10:25"),true),local("2026-12-28","08:40"));
-  assert.equal(nextCheck(local("2026-12-27","20:30")),local("2026-12-28","08:40"));
-  assert.equal(nextCheck(local("2026-12-31","20:30")),local("2027-01-04","08:40"));
+  assert.equal(nextCheck(local(day,"09:05"),true),local("2026-12-25","09:30"));
+  assert.equal(nextCheck(local("2026-12-26","10:25"),true),local("2026-12-28","09:30"));
+  assert.equal(nextCheck(local("2026-12-27","20:30")),local("2026-12-28","09:30"));
+  assert.equal(nextCheck(local("2026-12-31","20:30")),local("2027-01-04","09:30"));
 });
 test("dedicated timer can be armed only by an operator, and a second start cannot reset it",async t=>{
   const {mf}=await fixture(t);

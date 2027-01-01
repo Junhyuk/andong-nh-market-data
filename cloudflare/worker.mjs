@@ -17,8 +17,9 @@ export function windowAt(ms) {
   const day=dayAt(ms);
   const closed=date.getUTCDay()===0 || closedDays.has(day);
   const m=date.getUTCHours()*60+date.getUTCMinutes();
+  const beforeStart=m<9*60+30;
   const late=!closed && (m===1110 || m===1230);
-  return {day,closed,late,active:!closed && (late || (m>=520 && m<=1070 && m%5===0))};
+  return {day,closed,beforeStart,late,active:!closed && !beforeStart && (late || (m<=1070 && m%5===0))};
 }
 export function nextCheck(ms,completed=false) {
   let next=(Math.floor(ms/300000)+1)*300000;
@@ -211,10 +212,10 @@ async function dispatch(env,publish=true) {
   await resp.body?.cancel();
 }
 export async function tick(ms,env,manual=false) {
-  const {day,active,late,closed}=windowAt(ms);
+  const {day,active,late,closed,beforeStart}=windowAt(ms);
   // An alarm may already have been armed before the closure was announced.
   if(closed)return "closed";
-  if(!active&&!late&&!manual)return "outside";
+  if(beforeStart||(!active&&!late&&!manual))return "outside";
   const db=env.DB, slot=String(Math.floor(ms/300000));
   if(await db.prepare("SELECT day FROM completed WHERE day=?").bind(day).first())return "done";
   if(await db.prepare("SELECT slot FROM dispatch_slots WHERE slot=?").bind(slot).first())return "duplicate";
@@ -256,7 +257,8 @@ async function authorized(request,env){
 export default {
   async scheduled(controller,env){
     // A delayed scheduler event must also respect the actual Korean day.
-    if(windowAt(Date.now()).closed)return;
+    const now=windowAt(Date.now());
+    if(now.closed||now.beforeStart)return;
     const result=await tick(controller.scheduledTime,env);
     console.log("market sync",result);
   },
@@ -274,8 +276,10 @@ export default {
       return Response.json({schemaVersion:1,checkedAt,entries},{headers:{"Cache-Control":"public, max-age=60","X-Content-Type-Options":"nosniff"}});
     }
     if(request.method!=="POST" || !await authorized(request,env))return reply({ok:false},403);
-    if(["/v1/check-source","/v1/check-now","/v1/dispatch-preview","/v1/sync-market"].includes(path)
-        && windowAt(Date.now()).closed)return reply({ok:true,result:"closed"});
+    if(["/v1/check-source","/v1/check-now","/v1/dispatch-preview","/v1/sync-market"].includes(path)){
+      const now=windowAt(Date.now());
+      if(now.closed||now.beforeStart)return reply({ok:true,result:now.closed?"closed":"outside"});
+    }
     if(path==="/v1/sync-market")return syncMarket(request,env.DB);
     if(path==="/v1/timer-start" || path==="/v1/timer-status"){
       const timer=env.TIMER.getByName("andong-auction-calendar");

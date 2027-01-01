@@ -394,6 +394,11 @@ def auction_closed(day):
     return day.weekday() == 6 or day in CLOSED_SESSIONS
 
 
+def collection_allowed(instant):
+    local = instant.astimezone(KST)
+    return not auction_closed(local.date()) and local.time() >= dt.time(9, 30)
+
+
 def timestamp(instant):
     return instant.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -612,8 +617,8 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
     # Retain the lightweight pointer-only preview for callers that supply no directory.
     instant = now()
     today = instant.astimezone(KST).date()
-    if auction_closed(today):
-        # Do not try to repair, refresh or re-date a checkout during a closure.
+    if not collection_allowed(instant):
+        # Preserve the last verified checkout until the collection window opens.
         pointer = root / "board.json" if root else None
         return pointer.read_bytes() if pointer and pointer.is_file() else b""
     if root is None:
@@ -892,14 +897,16 @@ def main(*, now=None):
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     # Also cover verify and dates-only when a previously queued job runs late.
-    today = (now or dt.datetime.now(KST)).astimezone(KST).date()
-    if auction_closed(today):
-        LOG.info("Auction closed on %s KST. Skipping %s without network requests.", today, args.command)
+    local = (now or dt.datetime.now(KST)).astimezone(KST)
+    today = local.date()
+    if not collection_allowed(local):
+        reason = "Auction closed" if auction_closed(today) else "Before 09:30"
+        LOG.info("%s on %s KST. Skipping %s without network requests.", reason, today, args.command)
         return 0
     try:
         if args.command == "discover":
             sys.stdout.buffer.write(update_board(
-                args.write, preview_root=Path.cwd(), probe=args.probe,
+                args.write, preview_root=Path.cwd(), probe=args.probe, now=lambda: local,
                 on_listing=try_send_dates if args.sync_dates else None))
         elif args.command == "dates-only":
             entries = archive_dates(fetch_html, today)
