@@ -332,9 +332,12 @@ def first_page(fetch, table):
     return listing_url, table, total, posts, listing
 
 
-def discover_board(fetch, *, listing_only=False):
+def discover_board(fetch, *, listing_only=False, homepage_first=False):
     failures = []
-    for label, source in (("official site search", SEARCH_URL), ("official homepage", HOME_URL)):
+    # Automated probes use the same public menu as the Worker. Search can be
+    # restricted independently. Never try another source after access denial.
+    sources = (("official site search", SEARCH_URL), ("official homepage", HOME_URL))
+    for label, source in (reversed(sources) if homepage_first else sources):
         try:
             if source == SEARCH_URL:
                 LOG.info("Querying official site search for %s", SEARCH_QUERY)
@@ -620,7 +623,7 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
             except DiscoveryError as error:
                 LOG.info("Re-discovering current board: %s", error)
         if probe or on_listing:
-            listing = listing or discover_board(fetch, listing_only=True)
+            listing = listing or discover_board(fetch, listing_only=True, homepage_first=probe)
             rows = official_entries(fetch, listing, today)
             active = [item for (board, _), (item, _) in cached.items() if board == listing[1]]
             newest = lambda item: (item["tradeDate"], int(item["wrId"]))

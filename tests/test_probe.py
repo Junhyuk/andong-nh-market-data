@@ -4,9 +4,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_market import NOW, site_for
+from test_market import NOW, site_for as market_site
 from test_update_board import BOARD, listing, menu
-from update_board import AccessDenied, DiscoveryError, KST, SEARCH_URL, update_board
+from update_board import AccessDenied, DiscoveryError, HOME_URL, KST, SEARCH_URL, update_board
+
+
+def site_for(count, table="price2027", *args, **kwargs):
+    site = market_site(count, table, *args, **kwargs)
+    site.pages[HOME_URL] = menu(BOARD + table)
+    return site
 
 
 class ProbeTests(unittest.TestCase):
@@ -43,18 +49,41 @@ class ProbeTests(unittest.TestCase):
         site = site_for(2, "price2025", start.date())
         self.run_probe(site, start)
         before = self.files()
-        site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
+        site.pages[HOME_URL] = site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
         for day, hour, probe in ((1, 10, False), (1, 18, True), (3, 20, True), (4, 8, True)):
             at = dt.datetime(2027, 1, day, hour, 30, tzinfo=KST)
             site.requests.clear()
             with self.assertRaises(AccessDenied):
                 update_board(self.pointer, fetch=site, now=lambda: at, probe=probe)
-            self.assertEqual(site.requests, [SEARCH_URL])
+            self.assertEqual(site.requests, [HOME_URL if probe else SEARCH_URL])
             self.assertEqual(self.files(), before)
         opening = dt.datetime(2027, 1, 4, 9, 40, tzinfo=KST)
         self.run_probe(site_for(1, "price2027", opening.date()), opening)
         self.assertEqual(json.loads((self.root / "market-index.json").read_bytes())
                          ["entries"][0]["tradeDate"], "2027-01-04")
+
+    def test_evening_probe_revalidates_from_menu_when_search_is_denied(self):
+        start = dt.datetime(2026, 12, 31, 9, 40, 20, tzinfo=KST)
+        site = site_for(2, "price2025", start.date())
+        self.run_probe(site, start)
+        site.requests.clear()
+        site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
+        at = dt.datetime(2027, 1, 1, 9, 30, tzinfo=dt.timezone.utc)
+        sent = []
+        self.run_probe(site, at, on_listing=sent.extend)
+        self.assertEqual(site.requests[:2], [HOME_URL, BOARD + "price2025"])
+        self.assertIn(BOARD + "price2025&wr_id=2", site.requests)
+        self.assertNotIn(SEARCH_URL, site.requests)
+        latest = json.loads((self.root / "market-index.json").read_bytes())["entries"][0]
+        self.assertEqual(latest["tradeDate"], "2026-12-31")
+        self.assertEqual(latest["verifiedAt"], "2027-01-01T09:30:00Z")
+        self.assertEqual(sent[0]["tradeDate"], "2026-12-31")
+
+    def test_probe_uses_search_only_if_home_menu_is_unavailable_without_denial(self):
+        site = site_for(1)
+        site.pages[HOME_URL] = "<nav></nav>"
+        self.run_probe(site)
+        self.assertEqual(site.requests[:3], [HOME_URL, SEARCH_URL, BOARD + "price2027"])
 
     def test_closure_does_not_hide_missing_session_or_corrupt_cache(self):
         start = dt.datetime(2026, 12, 31, 9, 40, tzinfo=KST)
