@@ -56,6 +56,10 @@ class AccessDenied(DiscoveryError):
     """Stop the run on an explicit refusal or rate limit."""
 
 
+class OfficialForbidden(AccessDenied):
+    """The official HTML source refused a request with HTTP 403."""
+
+
 class RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -91,7 +95,9 @@ def fetch_html(url):
     try:
         payload, headers = fetch_bytes(url, "text/html", 8 * 1024 * 1024)
     except AccessDenied as error:
-        raise AccessDenied(f"Official site {urlsplit(url).path}: {error}") from error
+        cause = error.__cause__
+        denied = OfficialForbidden if isinstance(cause, HTTPError) and cause.code == 403 else AccessDenied
+        raise denied(f"Official site {urlsplit(url).path}: {error}") from error
     if headers.get_content_type() != "text/html":
         raise DiscoveryError("Official response is not HTML")
     try:
@@ -538,7 +544,7 @@ def rollover(root, entries, checked_at, cached, refreshed):
     return history_bytes(history.values(), checked_at), (json.dumps(retained, indent=2) + "\n").encode()
 
 
-def probe_snapshot(root, cached, instant):
+def probe_snapshot(root, cached, instant, *, refused_refresh=False):
     """Check the complete v1 checkout before skipping any official requests."""
     pointer = root / "board.json"
     if not (cached and pointer.is_file() and (root / HISTORY).is_file()):
@@ -563,12 +569,13 @@ def probe_snapshot(root, cached, instant):
             or latest["tradeDate"] < max(identity["tradeDate"] for identity, _ in cached.values())):
         raise DiscoveryError("Invalid latest verification in checkout")
     # Keep the 18:30 and 20:30 freshness checks, even during long closures.
-    if (local.time() < dt.time(18, 30) and latest["tradeDate"] == CLOSED_SESSIONS.get(today)
+    if ((refused_refresh or local.time() < dt.time(18, 30))
+            and latest["tradeDate"] == CLOSED_SESSIONS.get(today)
             and verified.astimezone(KST).date().isoformat() >= latest["tradeDate"]):
         LOG.info("Auction closed on %s KST. Keeping verified %s prices and timestamps.",
                  today, latest["tradeDate"])
         return payload, link[0], True
-    if instant - checked >= dt.timedelta(hours=24):
+    if refused_refresh or instant - checked >= dt.timedelta(hours=24):
         return None
     done = (latest["boTable"] == link[0] and verified.astimezone(KST).date() == today
             and latest["tradeDate"] == today.isoformat())
@@ -862,6 +869,29 @@ def verify_calendar(expected, *, fetch=fetch_html, get=fetch_public, send=send_d
     raise DiscoveryError("Public calendar is missing verified trading dates")
 
 
+def discover_for_cli(path, *, probe, on_listing, fetch=fetch_html,
+                     now=lambda: dt.datetime.now(dt.timezone.utc)):
+    instant = now()
+    try:
+        return update_board(path, preview_root=Path.cwd(), probe=probe, on_listing=on_listing,
+                            fetch=fetch, now=now)
+    except OfficialForbidden:
+        # A holiday keepalive is optional only for a complete, verified last session.
+        # Never advance checkedAt/verifiedAt or manufacture a holiday trading date.
+        local = instant.astimezone(KST)
+        if (not probe or path is None or local.date() not in CLOSED_SESSIONS
+                or local.time() < dt.time(18, 30)):
+            raise
+        cached = previous_prices(path.parent)
+        saved = probe_snapshot(path.parent, cached, instant, refused_refresh=True)
+        if not saved:
+            raise
+        LOG.warning("::warning::Official site HTTP 403 during auction closure. "
+                    "Evening refresh deferred. Keeping %s prices with original timestamps.",
+                    CLOSED_SESSIONS[local.date()])
+        return saved[0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -877,8 +907,8 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         if args.command == "discover":
-            sys.stdout.buffer.write(update_board(args.write, preview_root=Path.cwd(), probe=args.probe,
-                                                 on_listing=try_send_dates if args.sync_dates else None))
+            sys.stdout.buffer.write(discover_for_cli(
+                args.write, probe=args.probe, on_listing=try_send_dates if args.sync_dates else None))
         elif args.command == "dates-only":
             entries = archive_dates(fetch_html, dt.datetime.now(KST).date())
             send_dates(entries)

@@ -2,11 +2,15 @@ import datetime as dt
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
 from pathlib import Path
 
 from test_market import NOW, site_for as market_site
 from test_update_board import BOARD, listing, menu
-from update_board import AccessDenied, DiscoveryError, HOME_URL, KST, SEARCH_URL, update_board
+from update_board import (
+    AccessDenied, DiscoveryError, HOME_URL, KST, SEARCH_URL, discover_for_cli, fetch_html, update_board,
+)
 
 
 def site_for(count, table="price2027", *args, **kwargs):
@@ -61,6 +65,39 @@ class ProbeTests(unittest.TestCase):
         self.run_probe(site_for(1, "price2027", opening.date()), opening)
         self.assertEqual(json.loads((self.root / "market-index.json").read_bytes())
                          ["entries"][0]["tradeDate"], "2027-01-04")
+
+    def test_evening_cli_defers_only_official_403_with_verified_closed_session(self):
+        start = dt.datetime(2026, 12, 31, 9, 40, tzinfo=KST)
+        saved = self.run_probe(site_for(2, "price2025", start.date()), start)
+        before = self.files()
+        sent = []
+
+        def run(day, status=403, probe=True):
+            at = dt.datetime(2027, 1, day, 20, 30, tzinfo=KST)
+            error = HTTPError(HOME_URL, status, "refused", {}, None)
+            with patch("update_board.build_opener") as opener, patch("update_board.time.sleep"):
+                opener.return_value.open.side_effect = error
+                try:
+                    return discover_for_cli(self.pointer, probe=probe, on_listing=sent.extend,
+                                            fetch=fetch_html, now=lambda: at)
+                finally:
+                    self.assertEqual(opener.return_value.open.call_count, 1)
+
+        for day in (1, 2, 3):
+            with self.assertLogs("update_board", level="WARNING") as logs:
+                self.assertEqual(run(day), saved)
+            self.assertIn("HTTP 403", logs.output[0])
+        for day, status, probe in ((4, 403, True), (1, 403, False), (1, 401, True), (1, 429, True)):
+            with self.assertRaises(AccessDenied):
+                run(day, status, probe)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(sent, [])
+        (self.root / "prices/price2025/2.json").write_bytes(b"corrupt")
+        with self.assertRaises(AccessDenied):
+            run(1)
+        self.run_probe(site_for(1, "price2025", dt.date(2026, 12, 30)), start)
+        with self.assertRaises(AccessDenied):
+            run(1)
 
     def test_evening_probe_revalidates_from_menu_when_search_is_denied(self):
         start = dt.datetime(2026, 12, 31, 9, 40, 20, tzinfo=KST)
