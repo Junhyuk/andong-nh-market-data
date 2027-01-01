@@ -544,6 +544,14 @@ def rollover(root, entries, checked_at, cached, refreshed):
     return history_bytes(history.values(), checked_at), (json.dumps(retained, indent=2) + "\n").encode()
 
 
+@dataclass(frozen=True)
+class ProbeSnapshot:
+    payload: bytes
+    table: str
+    complete: bool
+    refresh_due: bool = False
+
+
 def probe_snapshot(root, cached, instant, *, refused_refresh=False):
     """Check the complete v1 checkout before skipping any official requests."""
     pointer = root / "board.json"
@@ -574,14 +582,17 @@ def probe_snapshot(root, cached, instant, *, refused_refresh=False):
             and verified.astimezone(KST).date().isoformat() >= latest["tradeDate"]):
         LOG.info("Auction closed on %s KST. Keeping verified %s prices and timestamps.",
                  today, latest["tradeDate"])
-        return payload, link[0], True
-    if refused_refresh or instant - checked >= dt.timedelta(hours=24):
+        return ProbeSnapshot(payload, link[0], True)
+    if refused_refresh:
         return None
+    if instant - checked >= dt.timedelta(hours=24):
+        # The pointer still identifies a validated URL, but old prices must be rechecked.
+        return ProbeSnapshot(payload, link[0], False, refresh_due=True)
     done = (latest["boTable"] == link[0] and verified.astimezone(KST).date() == today
             and latest["tradeDate"] == today.isoformat())
     if done:
         LOG.info("Already verified prices for %s KST. No source requests.", today)
-    return payload, link[0], done
+    return ProbeSnapshot(payload, link[0], done)
 
 
 def official_entries(fetch, listing, today):
@@ -620,11 +631,17 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
         snapshot = probe_snapshot(root, cached, instant) if probe else None
         listing = None
         if snapshot:
-            payload, table, complete = snapshot
-            if complete:
-                return payload
+            table = snapshot.table
+            if snapshot.complete:
+                return snapshot.payload
             try:
+                LOG.info("Checking official board %s directly", table)
                 listing = first_page(fetch, table)
+                if (snapshot.refresh_due and today not in CLOSED_SESSIONS
+                        and not menu_boards(listing[4], listing[0])
+                        and not any(day == today for _, _, day in listing[3])):
+                    LOG.info("No current board confirmation. Rechecking official menu.")
+                    listing = None
             except AccessDenied:
                 raise
             except DiscoveryError as error:
@@ -638,11 +655,11 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
                 raise DiscoveryError("Latest official listing regressed")
             if on_listing and rows:
                 on_listing(rows)
-            if snapshot and listing[1] == table and all(
+            if snapshot and not snapshot.refresh_due and listing[1] == table and all(
                     (table, row["wrId"]) in cached and
                     cached[table, row["wrId"]][0]["tradeDate"] == row["tradeDate"] for row in rows):
                 LOG.info("No new trading date. Keeping current public bytes.")
-                return payload
+                return snapshot.payload
         listing_url, prices, refreshed = recent_prices(fetch, cached, today, listing)
         if cached and (not prices or prices[0][0]["tradeDate"] < max(
                 identity["tradeDate"] for identity, _ in cached.values())):
@@ -889,7 +906,7 @@ def discover_for_cli(path, *, probe, on_listing, fetch=fetch_html,
         LOG.warning("::warning::Official site HTTP 403 during auction closure. "
                     "Evening refresh deferred. Keeping %s prices with original timestamps.",
                     CLOSED_SESSIONS[local.date()])
-        return saved[0]
+        return saved.payload
 
 
 def main():

@@ -2,9 +2,9 @@ import datetime as dt
 import json
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
-from pathlib import Path
 
 from test_market import NOW, site_for as market_site
 from test_update_board import BOARD, listing, menu
@@ -53,16 +53,19 @@ class ProbeTests(unittest.TestCase):
         site = site_for(2, "price2025", start.date())
         self.run_probe(site, start)
         before = self.files()
-        site.pages[HOME_URL] = site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
+        site.pages[BOARD + "price2025"] = site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
         for day, hour, probe in ((1, 10, False), (1, 18, True), (3, 20, True), (4, 8, True)):
             at = dt.datetime(2027, 1, day, hour, 30, tzinfo=KST)
             site.requests.clear()
             with self.assertRaises(AccessDenied):
                 update_board(self.pointer, fetch=site, now=lambda: at, probe=probe)
-            self.assertEqual(site.requests, [HOME_URL if probe else SEARCH_URL])
+            self.assertEqual(site.requests, [BOARD + "price2025" if probe else SEARCH_URL])
             self.assertEqual(self.files(), before)
         opening = dt.datetime(2027, 1, 4, 9, 40, tzinfo=KST)
-        self.run_probe(site_for(1, "price2027", opening.date()), opening)
+        reopened = site_for(1, "price2027", opening.date())
+        reopened.pages[BOARD + "price2025"] = menu(BOARD + "price2027")
+        self.run_probe(reopened, opening)
+        self.assertEqual(reopened.requests[:3], [BOARD + "price2025", HOME_URL, BOARD + "price2027"])
         self.assertEqual(json.loads((self.root / "market-index.json").read_bytes())
                          ["entries"][0]["tradeDate"], "2027-01-04")
 
@@ -99,16 +102,17 @@ class ProbeTests(unittest.TestCase):
         with self.assertRaises(AccessDenied):
             run(1)
 
-    def test_evening_probe_revalidates_from_menu_when_search_is_denied(self):
+    def test_evening_probe_revalidates_direct_board_when_menu_and_search_are_denied(self):
         start = dt.datetime(2026, 12, 31, 9, 40, 20, tzinfo=KST)
         site = site_for(2, "price2025", start.date())
         self.run_probe(site, start)
         site.requests.clear()
-        site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
+        site.pages[HOME_URL] = site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
         at = dt.datetime(2027, 1, 1, 9, 30, tzinfo=dt.timezone.utc)
         sent = []
         self.run_probe(site, at, on_listing=sent.extend)
-        self.assertEqual(site.requests[:2], [HOME_URL, BOARD + "price2025"])
+        self.assertEqual(site.requests[0], BOARD + "price2025")
+        self.assertNotIn(HOME_URL, site.requests)
         self.assertIn(BOARD + "price2025&wr_id=2", site.requests)
         self.assertNotIn(SEARCH_URL, site.requests)
         latest = json.loads((self.root / "market-index.json").read_bytes())["entries"][0]
