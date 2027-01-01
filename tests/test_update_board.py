@@ -2,6 +2,7 @@ import datetime as dt
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from pathlib import Path
@@ -80,6 +81,9 @@ class FixtureSite:
 
 
 class DiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("update_board.CLOSED_SESSIONS", {dt.date(2027, 1, d) for d in (1, 2, 3)}))
+
     def test_official_search_discovers_2027_then_2028_with_reused_post_id(self):
         for table in ("price2027", "price_2028"):
             with self.subTest(table=table):
@@ -134,7 +138,7 @@ class DiscoveryTests(unittest.TestCase):
             table_url: first_page_html,
             post_url: detail(html_post_url, date_title),
         })
-        self.assertEqual(json.loads(update_board(fetch=site))["listingUrl"], table_url)
+        self.assertEqual(json.loads(update_board(fetch=site, now=lambda: dt.datetime(2028, 1, 3, tzinfo=dt.timezone.utc)))["listingUrl"], table_url)
         self.assertEqual(site.requests, [SEARCH_URL, HOME_URL, table_url, post_url])
 
     def test_invalid_search_candidates_fall_back_to_home(self):
@@ -247,7 +251,7 @@ class DiscoveryTests(unittest.TestCase):
                 })
 
                 with self.assertRaises(DiscoveryError):
-                    update_board(path, fetch=site)
+                    update_board(path, fetch=site, now=lambda: dt.datetime(2028, 1, 3, tzinfo=dt.timezone.utc))
 
                 self.assertEqual(path.read_bytes(), previous)
 
@@ -371,7 +375,7 @@ class DiscoveryTests(unittest.TestCase):
         })
         path = Path("board.json")
         before = path.read_bytes() if path.exists() else None
-        self.assertEqual(json.loads(update_board(fetch=site))["listingUrl"], table_url)
+        self.assertEqual(json.loads(update_board(fetch=site, now=lambda: dt.datetime(2028, 1, 3, tzinfo=dt.timezone.utc)))["listingUrl"], table_url)
         self.assertEqual(path.read_bytes() if path.exists() else None, before)
 
 

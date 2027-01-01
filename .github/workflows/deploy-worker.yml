@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
     paths:
+      - 'auction-closures.json'
+      - 'auction_calendar.py'
+      - 'tests/test_calendar.py'
       - 'cloudflare/worker.mjs'
       - 'cloudflare/timer.mjs'
       - 'cloudflare/deploy*.mjs'
@@ -33,14 +36,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: target
-        name: Only runtime changes or a manual request can deploy
+        name: Deploy only module or calendar changes and manual requests
         env:
           BEFORE: ${{ github.event.before }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             echo 'publish=true' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- cloudflare/worker.mjs cloudflare/timer.mjs; then
-            echo 'Test only. Neither runtime module changed.' >> "$GITHUB_STEP_SUMMARY"
+          elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- auction-closures.json cloudflare/worker.mjs cloudflare/timer.mjs cloudflare/deploy-modules.mjs; then
+            echo 'Test only. No runtime or calendar change.' >> "$GITHUB_STEP_SUMMARY"
           else
             status=$?
             if [[ "$status" != 1 ]]; then exit "$status"; fi

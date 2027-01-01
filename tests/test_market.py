@@ -3,6 +3,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from test_update_board import BOARD, FixtureSite, detail, listing, row, search
@@ -55,6 +56,7 @@ def site_for(count, table="price2027", end=NOW.date(), dates=None):
 
 class MarketTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("update_board.CLOSED_SESSIONS", {dt.date(2027, 1, d) for d in (1, 2, 3)}))
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

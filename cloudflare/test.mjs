@@ -1,9 +1,17 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {buildModules} from "./deploy-modules.mjs";
 import {Miniflare} from "miniflare";
 import {createHash} from "node:crypto";
-import {windowAt, parseTitle, validBoard, nextCheck, tick as runTick} from "./worker.mjs";
+import {parseTitle, validBoard, tick as runTick} from "./worker.mjs";
+import calendar from "../auction-closures.json" with {type:"json"};
+
+// Keep historical reopening assertions independent of newly confirmed notices.
+const fixtureCalendar={market:"adnacf.co.kr",notices:[{dates:["2027-01-01","2027-01-02","2027-01-03"]}]};
+const compiled = input => import("data:text/javascript;base64,"+
+  Buffer.from(buildModules(input)[1].contents).toString("base64"));
+const {windowAt,nextCheck}=await compiled(fixtureCalendar);
 
 const local = (day,time) => Date.parse(day + "T" + time + ":00+09:00");
 test("KST window crosses UTC midnight and includes late retries", () => {
@@ -16,11 +24,12 @@ test("KST window crosses UTC midnight and includes late retries", () => {
   assert.equal(windowAt(local("2027-01-01","08:40")).day,"2027-01-01");
 });
 test("closed KST days skip all slots, including stale alarms, failures and check-now",async ()=>{
-  for(const d of ["2027-01-01","2027-01-02","2027-01-03","2027-01-10","2028-01-02"]){
+  const packaged=await compiled(calendar);
+  for(const d of [...calendar.notices.flatMap(n=>n.dates),"2027-01-10","2028-01-02"]){
     const start=local(d,"00:00");
     for(let slot=0;slot<288;slot++){
       const ms=start+slot*300000;
-      const {active,late}=windowAt(ms);
+      const {active,late}=packaged.windowAt(ms);
       assert.equal(active||late,false);
       // No bindings provided. Any D1/HTTP/dispatch work would fail here.
       assert.equal(await runTick(ms,{}),"closed");
@@ -29,7 +38,7 @@ test("closed KST days skip all slots, including stale alarms, failures and check
   }
   assert.equal(nextCheck(local("2027-01-01","08:40")),local("2027-01-04","08:40"));
   assert.equal(windowAt(local("2027-01-04","08:40")).active,true);
-  assert.equal(windowAt(local("2027-01-09","20:30")).late,true);
+  assert.equal(windowAt(local("2026-12-26","20:30")).late,true);
 });
 test("closed alarms do not request the origin or GitHub and preserve the D1 snapshot",async t=>{
   const {mf,calls,db,state,tick}=await fixture(t);
@@ -54,10 +63,16 @@ test("official titles and board IDs", () => {
 });
 const day="2026-12-24";
 const row={boTable:"price2025",wrId:"628",tradeDate:day,title:"2026년 12월 24일(목) 공판장 시세표"};
-async function fixture(t,dispatchEnabled=true){
+async function fixture(t,dispatchEnabled=true,clock=local(day,"17:30"),calendar=fixtureCalendar){
+  // Only the test runtime controls wall time. Scheduled timestamps are supplied independently.
+  const modules=buildModules(calendar).map(({name,contents})=>({
+    type:"ESModule", path:name, contents:name==="worker.mjs" && clock!==null
+      ? "class Date extends globalThis.Date {static now(){return "+clock+";}}\n"+contents
+      : contents
+  }));
   const calls=[];
   const state={latest:false,denied:false,stale:false};
-  const mf=new Miniflare({workers:[{name:"sync",modules:true,scriptPath:"timer.mjs",durableObjects:{TIMER:{className:"MarketTimer",useSQLite:true}},compatibilityDate:"2026-08-06",
+  const mf=new Miniflare({workers:[{name:"sync",modules,durableObjects:{TIMER:{className:"MarketTimer",useSQLite:true}},compatibilityDate:"2026-08-06",
     d1Databases:["DB"],bindings:{ANDONG_DATE_INGEST_TOKEN:"test-ingest",ACTIONS_DISPATCH_TOKEN:dispatchEnabled?"test-credential":""},
     outboundService:async request=>{
       const url=new URL(request.url); calls.push(url.hostname+url.pathname);
@@ -234,4 +249,38 @@ test("a late older publication cannot overwrite the newer pair or its completion
   assert.equal((await post(old)).status,409);
   assert.equal(await (await mf.dispatchFetch(latestIndex)).text(),newer);
   assert.equal((await db.prepare("SELECT count(*) n FROM completed").first()).n,1);
+});
+
+test("all Sundays skip every slot, including KST day boundaries",async ()=>{
+  let slots=0;
+  for(let start=local("2027-01-03","00:00");start<local("2028-01-01","00:00");start+=7*86400000){
+    for(let i=0;i<288;i++){
+      assert.equal(await runTick(start+i*300000,{},true),"closed");
+      slots++;
+    }
+  }
+  assert.equal(slots,52*288);
+});
+test("delayed Saturday event and operator paths cannot fetch on Sunday",async t=>{
+  const {calls,mf,tick}=await fixture(t,true,local("2027-01-10","00:00"));
+  await tick("18:30","2026-12-26");
+  for(const route of ["check-now","check-source","dispatch-preview","sync-market"]){
+    const response=await mf.dispatchFetch("https://local/v1/"+route,{
+      method:"POST", headers:{Authorization:"Bearer test-ingest"}
+    });
+    assert.deepEqual(await response.json(),{ok:true,result:"closed"});
+  }
+  assert.deepEqual(calls,[]);
+});
+test("an added or corrected notice affects the packaged Worker without runtime calendar requests", async t=>{
+  const calendar={market:"adnacf.co.kr",notices:[{dates:[day],source:"https://adnacf.co.kr/web/notice.jpg"}]};
+  const closed=await fixture(t,true,local(day,"11:05"),calendar);
+  await closed.tick("11:05");
+  assert.deepEqual(closed.calls,[]);
+  calendar.notices=[];
+  const open=await fixture(t,true,local(day,"11:05"),calendar);
+  await open.tick("11:05");
+  assert.ok(open.calls.some(c=>c.startsWith("adnacf.co.kr/")));
+  assert.throws(()=>buildModules({...calendar,market:"andongff.com"}));
+  assert.throws(()=>buildModules({...calendar,notices:[{dates:["2027-02-29"]}]}));
 });

@@ -20,6 +20,7 @@ def site_for(count, table="price2027", *args, **kwargs):
 
 class ProbeTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("update_board.CLOSED_SESSIONS", {dt.date(2027, 1, d) for d in (1, 2, 3)}))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)

@@ -1,3 +1,4 @@
+import calendar from "../auction-closures.json" with {type:"json"};
 // The date archive accepts official listing metadata only. Public price JSON is
 // verified separately. Never populate the official calendar from a price index.
 const SITE = "https://adnacf.co.kr";
@@ -10,9 +11,7 @@ const iso = ms => new Date(ms).toISOString().replace(/[.]\d+Z$/,"Z");
 const dayAt = ms => new Date(ms+9*3600_000).toISOString().slice(0,10);
 export const validBoard = s => typeof s==="string" && /^price_?\d{4}$/.test(s);
 const validId = s => typeof s==="string" && /^[1-9]\d{0,17}$/.test(s);
-// Official auction closure. Sorting on Jan 3 does not reopen the auction.
-// https://adnacf.co.kr/web/data/editor/2612/2e3049d4c84d78e49ac5ca350150df5e_1798073713_2612.png
-const closedDays=new Set(["2027-01-01","2027-01-02","2027-01-03"]);
+const closedDays=new Set(calendar.notices.flatMap(item=>item.dates));
 export function windowAt(ms) {
   const date=new Date(ms+9*3600_000);
   const day=dayAt(ms);
@@ -256,6 +255,8 @@ async function authorized(request,env){
 }
 export default {
   async scheduled(controller,env){
+    // A delayed scheduler event must also respect the actual Korean day.
+    if(windowAt(Date.now()).closed)return;
     const result=await tick(controller.scheduledTime,env);
     console.log("market sync",result);
   },
@@ -273,6 +274,8 @@ export default {
       return Response.json({schemaVersion:1,checkedAt,entries},{headers:{"Cache-Control":"public, max-age=60","X-Content-Type-Options":"nosniff"}});
     }
     if(request.method!=="POST" || !await authorized(request,env))return reply({ok:false},403);
+    if(["/v1/check-source","/v1/check-now","/v1/dispatch-preview","/v1/sync-market"].includes(path)
+        && windowAt(Date.now()).closed)return reply({ok:true,result:"closed"});
     if(path==="/v1/sync-market")return syncMarket(request,env.DB);
     if(path==="/v1/timer-start" || path==="/v1/timer-status"){
       const timer=env.TIMER.getByName("andong-auction-calendar");

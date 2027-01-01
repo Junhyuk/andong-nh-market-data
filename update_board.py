@@ -18,6 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from auction_calendar import load_closures
 from price_rows import IncompleteTable, price_rows, valid_row
 
 HOST = "adnacf.co.kr"
@@ -386,9 +387,7 @@ INDEX = "market-index.json"
 HISTORY = "history-index.json"
 CHECKS = ".github/price-checks.json"
 KST = dt.timezone(dt.timedelta(hours=9))
-# Official KST auction closure. Sorting and unloading are not auctions.
-# https://adnacf.co.kr/web/data/editor/2612/2e3049d4c84d78e49ac5ca350150df5e_1798073713_2612.png
-CLOSED_SESSIONS = {dt.date(2027, 1, day) for day in (1, 2, 3)}
+CLOSED_SESSIONS = load_closures("adnacf.co.kr")
 
 
 def auction_closed(day):
@@ -613,7 +612,7 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
     # Retain the lightweight pointer-only preview for callers that supply no directory.
     instant = now()
     today = instant.astimezone(KST).date()
-    if probe and auction_closed(today):
+    if auction_closed(today):
         # Do not try to repair, refresh or re-date a checkout during a closure.
         pointer = root / "board.json" if root else None
         return pointer.read_bytes() if pointer and pointer.is_file() else b""

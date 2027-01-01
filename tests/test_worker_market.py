@@ -97,6 +97,9 @@ class WorkerMarketTests(unittest.TestCase):
 
 
 class WorkerMarketCliTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("update_board.CLOSED_SESSIONS", {dt.date(2027, 1, d) for d in (1, 2, 3)}))
+
     @patch("update_board.verify_worker_market")
     @patch("update_board.verify_calendar")
     @patch("update_board.verify_published")

@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
+import {buildModules} from "./deploy-modules.mjs";
 import {release} from "./deploy.mjs";
 
 function fixture() {
@@ -8,9 +8,9 @@ function fixture() {
     CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), CLOUDFLARE_API_TOKEN: "fake-token",
     GITHUB_REF: "refs/heads/main", GITHUB_SHA: "b".repeat(40), CHECK_ONLY: "false"
   };
-  const modules = ["timer.mjs", "worker.mjs"].map(name => ({
+  const modules = buildModules().map(({name, contents}) => ({
     name, content_type: "application/javascript+module",
-    content_base64: readFileSync(new URL(name, import.meta.url)).toString("base64")
+    content_base64: Buffer.from(contents).toString("base64")
   }));
   const state = {
     live: "previous", calls: [], modules,

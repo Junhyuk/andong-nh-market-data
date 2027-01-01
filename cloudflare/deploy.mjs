@@ -1,12 +1,13 @@
 // Release only the two ES modules of the existing NH Worker. No npm dependencies.
-import {readFileSync, appendFileSync} from "node:fs";
+import {buildModules} from "./deploy-modules.mjs";
+import {appendFileSync} from "node:fs";
 import {isDeepStrictEqual} from "node:util";
 import {setTimeout as delay} from "node:timers/promises";
 
 const worker = "andong-nh-market-sync";
-const modules = ["timer.mjs", "worker.mjs"].map(name => ({
+const modules = buildModules().map(({name, contents}) => ({
   name, content_type: "application/javascript+module",
-  content_base64: readFileSync(new URL(name, import.meta.url)).toString("base64")
+  content_base64: Buffer.from(contents).toString("base64")
 }));
 const versionPath = "/workers/" + worker + "/versions/latest";
 const deployments = "/scripts/" + worker + "/deployments";
