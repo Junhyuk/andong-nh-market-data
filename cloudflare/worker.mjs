@@ -10,13 +10,16 @@ const iso = ms => new Date(ms).toISOString().replace(/[.]\d+Z$/,"Z");
 const dayAt = ms => new Date(ms+9*3600_000).toISOString().slice(0,10);
 export const validBoard = s => typeof s==="string" && /^price_?\d{4}$/.test(s);
 const validId = s => typeof s==="string" && /^[1-9]\d{0,17}$/.test(s);
+// Official auction closure. Sorting on Jan 3 does not reopen the auction.
+// https://adnacf.co.kr/web/data/editor/2612/2e3049d4c84d78e49ac5ca350150df5e_1798073713_2612.png
+const closedDays=new Set(["2027-01-01","2027-01-02","2027-01-03"]);
 export function windowAt(ms) {
   const date=new Date(ms+9*3600_000);
+  const day=dayAt(ms);
+  const closed=date.getUTCDay()===0 || closedDays.has(day);
   const m=date.getUTCHours()*60+date.getUTCMinutes();
-  const late=m===1110||m===1230;
-  // Sunday has no auction. Only allow a late freshness check for long holidays.
-  return {day: dayAt(ms), active:date.getUTCDay()!==0 &&
-    (late || (m>=520 && m<=1070 && m%5===0)),late};
+  const late=!closed && (m===1110 || m===1230);
+  return {day,closed,late,active:!closed && (late || (m>=520 && m<=1070 && m%5===0))};
 }
 export function nextCheck(ms,completed=false) {
   let next=(Math.floor(ms/300000)+1)*300000;
@@ -209,7 +212,9 @@ async function dispatch(env,publish=true) {
   await resp.body?.cancel();
 }
 export async function tick(ms,env,manual=false) {
-  const {day,active,late}=windowAt(ms);
+  const {day,active,late,closed}=windowAt(ms);
+  // An alarm may already have been armed before the closure was announced.
+  if(closed)return "closed";
   if(!active&&!late&&!manual)return "outside";
   const db=env.DB, slot=String(Math.floor(ms/300000));
   if(await db.prepare("SELECT day FROM completed WHERE day=?").bind(day).first())return "done";

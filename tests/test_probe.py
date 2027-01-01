@@ -4,12 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
 
 from test_market import NOW, site_for as market_site
 from test_update_board import BOARD, listing, menu
 from update_board import (
-    AccessDenied, DiscoveryError, HOME_URL, KST, SEARCH_URL, discover_for_cli, fetch_html, update_board,
+    AccessDenied, DiscoveryError, HOME_URL, KST, SEARCH_URL, main, update_board,
 )
 
 
@@ -39,8 +38,8 @@ class ProbeTests(unittest.TestCase):
         before = self.files()
         site.requests.clear()
         sent = []
-        for day in (1, 2, 3):
-            for hour, minute in ((8, 40), (17, 50)):
+        for day in (1, 2, 3, 10):
+            for hour, minute in ((0, 0), (8, 40), (17, 50), (18, 30), (20, 30), (23, 59)):
                 at = dt.datetime(2027, 1, day, hour, minute, tzinfo=KST)
                 self.assertEqual(self.run_probe(site, at.astimezone(dt.timezone.utc),
                                                 on_listing=sent.extend), payload)
@@ -48,19 +47,32 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertEqual(self.files(), before)
 
-    def test_closure_keeps_evening_refresh_manual_check_and_reopening(self):
+    def test_closed_cli_never_contacts_origin_calendar_or_public_mirror(self):
+        with patch("update_board.update_board") as discover, \
+                patch("update_board.archive_dates") as archive, \
+                patch("update_board.verify_published") as verify:
+            for cmd in (["discover", "--probe", "--sync-dates", "--write", str(self.pointer)],
+                        ["discover"], ["verify", "--file", str(self.pointer), "--check-dates"],
+                        ["dates-only"]):
+                with patch("sys.argv", ["update_board.py", *cmd]):
+                    for d in (1, 2, 3, 10):
+                        at = dt.datetime(2027, 1, d, 20, 30, tzinfo=KST)
+                        self.assertEqual(main(now=at.astimezone(dt.timezone.utc)), 0)
+            for op in (discover, archive, verify):
+                op.assert_not_called()
+        self.assertEqual(self.files(), {})
+
+    def test_reopening_resumes_and_detects_board_change(self):
         start = dt.datetime(2026, 12, 31, 9, 40, tzinfo=KST)
         site = site_for(2, "price2025", start.date())
         self.run_probe(site, start)
         before = self.files()
-        site.pages[BOARD + "price2025"] = site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
-        for day, hour, probe in ((1, 10, False), (1, 18, True), (3, 20, True), (4, 8, True)):
-            at = dt.datetime(2027, 1, day, hour, 30, tzinfo=KST)
-            site.requests.clear()
-            with self.assertRaises(AccessDenied):
-                update_board(self.pointer, fetch=site, now=lambda: at, probe=probe)
-            self.assertEqual(site.requests, [BOARD + "price2025" if probe else SEARCH_URL])
-            self.assertEqual(self.files(), before)
+        site.requests.clear()
+        site.pages[BOARD + "price2025"] = AccessDenied("HTTP 403")
+        with self.assertRaises(AccessDenied):
+            self.run_probe(site, dt.datetime(2027, 1, 4, 8, 40, tzinfo=KST))
+        self.assertEqual(site.requests, [BOARD + "price2025"])
+        self.assertEqual(self.files(), before)
         opening = dt.datetime(2027, 1, 4, 9, 40, tzinfo=KST)
         reopened = site_for(1, "price2027", opening.date())
         reopened.pages[BOARD + "price2025"] = menu(BOARD + "price2027")
@@ -69,46 +81,14 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "market-index.json").read_bytes())
                          ["entries"][0]["tradeDate"], "2027-01-04")
 
-    def test_evening_cli_defers_only_official_403_with_verified_closed_session(self):
-        start = dt.datetime(2026, 12, 31, 9, 40, tzinfo=KST)
-        saved = self.run_probe(site_for(2, "price2025", start.date()), start)
-        before = self.files()
-        sent = []
-
-        def run(day, status=403, probe=True):
-            at = dt.datetime(2027, 1, day, 20, 30, tzinfo=KST)
-            error = HTTPError(HOME_URL, status, "refused", {}, None)
-            with patch("update_board.build_opener") as opener, patch("update_board.time.sleep"):
-                opener.return_value.open.side_effect = error
-                try:
-                    return discover_for_cli(self.pointer, probe=probe, on_listing=sent.extend,
-                                            fetch=fetch_html, now=lambda: at)
-                finally:
-                    self.assertEqual(opener.return_value.open.call_count, 1)
-
-        for day in (1, 2, 3):
-            with self.assertLogs("update_board", level="WARNING") as logs:
-                self.assertEqual(run(day), saved)
-            self.assertIn("HTTP 403", logs.output[0])
-        for day, status, probe in ((4, 403, True), (1, 403, False), (1, 401, True), (1, 429, True)):
-            with self.assertRaises(AccessDenied):
-                run(day, status, probe)
-        self.assertEqual(self.files(), before)
-        self.assertEqual(sent, [])
-        (self.root / "prices/price2025/2.json").write_bytes(b"corrupt")
-        with self.assertRaises(AccessDenied):
-            run(1)
-        self.run_probe(site_for(1, "price2025", dt.date(2026, 12, 30)), start)
-        with self.assertRaises(AccessDenied):
-            run(1)
-
-    def test_evening_probe_revalidates_direct_board_when_menu_and_search_are_denied(self):
+    def test_open_day_evening_probe_revalidates_direct_board_when_menu_and_search_are_denied(self):
         start = dt.datetime(2026, 12, 31, 9, 40, 20, tzinfo=KST)
         site = site_for(2, "price2025", start.date())
         self.run_probe(site, start)
         site.requests.clear()
+        site.pages[BOARD + "price2025"] += menu(BOARD + "price2025")
         site.pages[HOME_URL] = site.pages[SEARCH_URL] = AccessDenied("HTTP 403")
-        at = dt.datetime(2027, 1, 1, 9, 30, tzinfo=dt.timezone.utc)
+        at = dt.datetime(2027, 1, 4, 9, 30, tzinfo=dt.timezone.utc)
         sent = []
         self.run_probe(site, at, on_listing=sent.extend)
         self.assertEqual(site.requests[0], BOARD + "price2025")
@@ -117,7 +97,7 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn(SEARCH_URL, site.requests)
         latest = json.loads((self.root / "market-index.json").read_bytes())["entries"][0]
         self.assertEqual(latest["tradeDate"], "2026-12-31")
-        self.assertEqual(latest["verifiedAt"], "2027-01-01T09:30:00Z")
+        self.assertEqual(latest["verifiedAt"], "2027-01-04T09:30:00Z")
         self.assertEqual(sent[0]["tradeDate"], "2026-12-31")
 
     def test_probe_uses_search_only_if_home_menu_is_unavailable_without_denial(self):
@@ -126,16 +106,21 @@ class ProbeTests(unittest.TestCase):
         self.run_probe(site)
         self.assertEqual(site.requests[:3], [HOME_URL, SEARCH_URL, BOARD + "price2027"])
 
-    def test_closure_does_not_hide_missing_session_or_corrupt_cache(self):
-        start = dt.datetime(2026, 12, 31, 9, 40, tzinfo=KST)
-        at = dt.datetime(2027, 1, 1, 8, 40, tzinfo=KST)
-        self.run_probe(site_for(1, "price2025", dt.date(2026, 12, 30)), start)
-        site = site_for(2, "price2025", start.date())
-        self.run_probe(site, at)
+    def test_closed_even_with_missing_or_corrupt_cache_repair_only_on_reopening(self):
+        site = site_for(2, "price2025", dt.date(2026, 12, 31))
+        closed = dt.datetime(2026, 12, 31, 15, tzinfo=dt.timezone.utc)
+        self.run_probe(site, closed)
+        self.assertEqual(site.requests, [])
+        self.assertEqual(self.files(), {})
+        self.run_probe(site, closed - dt.timedelta(seconds=1))
         target = self.root / "prices/price2025/2.json"
         saved = target.read_bytes()
         target.write_bytes(b"broken")
-        self.run_probe(site, at)
+        site.requests.clear()
+        self.run_probe(site, closed)
+        self.assertEqual(site.requests, [])
+        self.assertEqual(target.read_bytes(), b"broken")
+        self.run_probe(site, dt.datetime(2027, 1, 4, 8, 40, tzinfo=KST))
         self.assertEqual(target.read_bytes(), saved)
 
     def test_same_korean_day_short_circuits_and_next_day_checks_just_official_listing(self):
@@ -153,7 +138,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.files(), before)
 
     def test_next_price_then_same_day_noop_and_manual_correction(self):
-        self.run_probe(site_for(1, end=dt.date(2028, 1, 29)), NOW - dt.timedelta(hours=14))
+        self.run_probe(site_for(1, end=dt.date(2028, 1, 29)), NOW - dt.timedelta(days=2))
         site = site_for(2)
         self.run_probe(site)
         before = self.files()

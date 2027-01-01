@@ -56,10 +56,6 @@ class AccessDenied(DiscoveryError):
     """Stop the run on an explicit refusal or rate limit."""
 
 
-class OfficialForbidden(AccessDenied):
-    """The official HTML source refused a request with HTTP 403."""
-
-
 class RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -95,9 +91,7 @@ def fetch_html(url):
     try:
         payload, headers = fetch_bytes(url, "text/html", 8 * 1024 * 1024)
     except AccessDenied as error:
-        cause = error.__cause__
-        denied = OfficialForbidden if isinstance(cause, HTTPError) and cause.code == 403 else AccessDenied
-        raise denied(f"Official site {urlsplit(url).path}: {error}") from error
+        raise AccessDenied(f"Official site {urlsplit(url).path}: {error}") from error
     if headers.get_content_type() != "text/html":
         raise DiscoveryError("Official response is not HTML")
     try:
@@ -392,9 +386,13 @@ INDEX = "market-index.json"
 HISTORY = "history-index.json"
 CHECKS = ".github/price-checks.json"
 KST = dt.timezone(dt.timedelta(hours=9))
-# Official auction closure (KST), mapped to the last expected trading session.
+# Official KST auction closure. Sorting and unloading are not auctions.
 # https://adnacf.co.kr/web/data/editor/2612/2e3049d4c84d78e49ac5ca350150df5e_1798073713_2612.png
-CLOSED_SESSIONS = {dt.date(2027, 1, day): "2026-12-31" for day in (1, 2, 3)}
+CLOSED_SESSIONS = {dt.date(2027, 1, day) for day in (1, 2, 3)}
+
+
+def auction_closed(day):
+    return day.weekday() == 6 or day in CLOSED_SESSIONS
 
 
 def timestamp(instant):
@@ -552,7 +550,7 @@ class ProbeSnapshot:
     refresh_due: bool = False
 
 
-def probe_snapshot(root, cached, instant, *, refused_refresh=False):
+def probe_snapshot(root, cached, instant):
     """Check the complete v1 checkout before skipping any official requests."""
     pointer = root / "board.json"
     if not (cached and pointer.is_file() and (root / HISTORY).is_file()):
@@ -576,15 +574,6 @@ def probe_snapshot(root, cached, instant, *, refused_refresh=False):
     if (verified > checked or latest["tradeDate"] > today.isoformat()
             or latest["tradeDate"] < max(identity["tradeDate"] for identity, _ in cached.values())):
         raise DiscoveryError("Invalid latest verification in checkout")
-    # Keep the 18:30 and 20:30 freshness checks, even during long closures.
-    if ((refused_refresh or local.time() < dt.time(18, 30))
-            and latest["tradeDate"] == CLOSED_SESSIONS.get(today)
-            and verified.astimezone(KST).date().isoformat() >= latest["tradeDate"]):
-        LOG.info("Auction closed on %s KST. Keeping verified %s prices and timestamps.",
-                 today, latest["tradeDate"])
-        return ProbeSnapshot(payload, link[0], True)
-    if refused_refresh:
-        return None
     if instant - checked >= dt.timedelta(hours=24):
         # The pointer still identifies a validated URL, but old prices must be rechecked.
         return ProbeSnapshot(payload, link[0], False, refresh_due=True)
@@ -624,6 +613,10 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
     # Retain the lightweight pointer-only preview for callers that supply no directory.
     instant = now()
     today = instant.astimezone(KST).date()
+    if probe and auction_closed(today):
+        # Do not try to repair, refresh or re-date a checkout during a closure.
+        pointer = root / "board.json" if root else None
+        return pointer.read_bytes() if pointer and pointer.is_file() else b""
     if root is None:
         listing_url, prices = discover(fetch), []
     else:
@@ -637,7 +630,7 @@ def update_board(path=None, *, fetch=fetch_html, now=lambda: dt.datetime.now(dt.
             try:
                 LOG.info("Checking official board %s directly", table)
                 listing = first_page(fetch, table)
-                if (snapshot.refresh_due and today not in CLOSED_SESSIONS
+                if (snapshot.refresh_due
                         and not menu_boards(listing[4], listing[0])
                         and not any(day == today for _, _, day in listing[3])):
                     LOG.info("No current board confirmation. Rechecking official menu.")
@@ -886,30 +879,7 @@ def verify_calendar(expected, *, fetch=fetch_html, get=fetch_public, send=send_d
     raise DiscoveryError("Public calendar is missing verified trading dates")
 
 
-def discover_for_cli(path, *, probe, on_listing, fetch=fetch_html,
-                     now=lambda: dt.datetime.now(dt.timezone.utc)):
-    instant = now()
-    try:
-        return update_board(path, preview_root=Path.cwd(), probe=probe, on_listing=on_listing,
-                            fetch=fetch, now=now)
-    except OfficialForbidden:
-        # A holiday keepalive is optional only for a complete, verified last session.
-        # Never advance checkedAt/verifiedAt or manufacture a holiday trading date.
-        local = instant.astimezone(KST)
-        if (not probe or path is None or local.date() not in CLOSED_SESSIONS
-                or local.time() < dt.time(18, 30)):
-            raise
-        cached = previous_prices(path.parent)
-        saved = probe_snapshot(path.parent, cached, instant, refused_refresh=True)
-        if not saved:
-            raise
-        LOG.warning("::warning::Official site HTTP 403 during auction closure. "
-                    "Evening refresh deferred. Keeping %s prices with original timestamps.",
-                    CLOSED_SESSIONS[local.date()])
-        return saved.payload
-
-
-def main():
+def main(*, now=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     discovery = commands.add_parser("discover", help="Verify the board and recent prices, then print the pointer")
@@ -922,12 +892,18 @@ def main():
     verification.add_argument("--check-dates", action="store_true", help="Confirm and repair latest calendar date")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    # Also cover verify and dates-only when a previously queued job runs late.
+    today = (now or dt.datetime.now(KST)).astimezone(KST).date()
+    if auction_closed(today):
+        LOG.info("Auction closed on %s KST. Skipping %s without network requests.", today, args.command)
+        return 0
     try:
         if args.command == "discover":
-            sys.stdout.buffer.write(discover_for_cli(
-                args.write, probe=args.probe, on_listing=try_send_dates if args.sync_dates else None))
+            sys.stdout.buffer.write(update_board(
+                args.write, preview_root=Path.cwd(), probe=args.probe,
+                on_listing=try_send_dates if args.sync_dates else None))
         elif args.command == "dates-only":
-            entries = archive_dates(fetch_html, dt.datetime.now(KST).date())
+            entries = archive_dates(fetch_html, today)
             send_dates(entries)
             verify_calendar(entries)
             LOG.info("Public calendar verified for %d official dates", len(entries))

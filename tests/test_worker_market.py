@@ -1,3 +1,4 @@
+import datetime as dt
 import hashlib
 import io
 import json
@@ -101,23 +102,24 @@ class WorkerMarketCliTests(unittest.TestCase):
     @patch("update_board.verify_published")
     def test_only_full_published_calendar_check_can_sync_market(self, published, calendar, sync):
         from update_board import main
+        open_day = dt.datetime(2027, 1, 4, 3, tzinfo=dt.timezone.utc)
 
         verified = (b'{"entries":[{"wrId":"628"}]}', b"checked price data")
         published.return_value = verified
         with patch("sys.argv", ["update_board.py", "verify", "--file", "board.json"]):
-            self.assertEqual(main(), 0)
+            self.assertEqual(main(now=open_day), 0)
         with patch("sys.argv", ["update_board.py", "dates-only"]), \
                 patch("update_board.archive_dates", return_value=[]), patch("update_board.send_dates"):
-            self.assertEqual(main(), 0)
+            self.assertEqual(main(now=open_day), 0)
         with patch("sys.argv", ["update_board.py", "discover"]), \
                 patch("update_board.update_board", return_value=b""), patch("sys.stdout"):
-            self.assertEqual(main(), 0)
+            self.assertEqual(main(now=open_day), 0)
         sync.assert_not_called()
         with patch("sys.argv", ["update_board.py", "verify", "--file", "board.json", "--check-dates"]):
             calendar.side_effect = DiscoveryError("calendar unavailable")
             with self.assertLogs(level="ERROR"):
-                self.assertEqual(main(), 1)
+                self.assertEqual(main(now=open_day), 1)
             sync.assert_not_called()
             calendar.side_effect = None
-            self.assertEqual(main(), 0)
+            self.assertEqual(main(now=open_day), 0)
             sync.assert_called_once_with(*verified)
