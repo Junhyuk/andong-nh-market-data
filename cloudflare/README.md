@@ -2,6 +2,19 @@
 
 This Worker reads the official 시세동향 menu and price board. Its public [auction dates](https://andong-nh-market-sync.junhyuk7-lee.workers.dev/v1/auction-dates) contain only board identifiers, post identifiers, titles, and Korean trading dates. The Worker parses the first page. The GitHub runner can also import official HTML listing pages into the same calendar. The date API never constructs dates from the GitHub price indexes. The existing version 1 price files remain usable on Android 86.
 
+## GitHub deployment for the existing Worker
+
+[Deploy NH Worker](https://github.com/Junhyuk/andong-nh-market-data/actions/workflows/deploy-worker.yml) updates only `andong-nh-market-sync`. The existing Worker must already have the two module files and the bindings described below.
+
+1. Copy your Cloudflare Account ID. Create a [Cloudflare API token](https://developers.cloudflare.com/workers/authorization/) scoped to this one Worker with Editor permission. Do not copy the Global API Key or grant D1 access.
+2. Add two [GitHub Actions repository secrets](https://github.com/Junhyuk/andong-nh-market-data/settings/secrets/actions) named `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. Leave the ingest and dispatch credentials in place.
+3. Run **Deploy NH Worker** on `main`. Leave **Check Cloudflare settings without deploying** unchecked for the first release. Checking it tests read access and the live configuration only. Saving secrets alone does not trigger a run.
+4. Check the **deploy** job summary for the live version at 100%. No market requests, D1 migrations, timer resets or GitHub dispatch tests are part of this release.
+
+After setup, pushes to `main` changing either `cloudflare/worker.mjs` or `cloudflare/timer.mjs` deploy after the tests pass. Changes only to deployment tooling, tests or npm manifests run tests only. Market data updates do not trigger this workflow. Run the offline deployment tests with `node --test deploy.test.mjs` in this directory on Node 24.
+
+Treat main as the source of truth for both modules. Reconcile any dashboard-only edits in GitHub before a release. The [version patch](https://developers.cloudflare.com/api/workers/versions/latest/methods/edit/) inherits existing settings. The deploy job checks the candidate modules and bindings before switching traffic. It stops on split traffic, a pending version or unexpected bindings. In that case, inspect **Workers & Pages → andong-nh-market-sync → Deployments** before continuing. For rollback, choose the previous production version in that dashboard and reconcile main before the next deployment. Avoid simultaneous manual dashboard edits.
+
 ## Operations
 
 1. Run `npm ci` and `npm test` here. The tests use an isolated Workers runtime with D1 and simulated external requests. Run `python3 -B -m unittest discover -s tests` from the repository root.
